@@ -1,0 +1,108 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+  - Class: rviz_common/Views
+    Name: Views
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Enabled: true
+      Name: Grid
+      Plane: XY
+      Plane Cell Count: 20
+      Cell Size: 0.5
+      Reference Frame: world
+    - Class: rviz_default_plugins/RobotModel
+      Description Source: Topic
+      Description Topic:
+        Value: /robot_description
+      Enabled: true
+      Name: RoverModel
+    - Class: rviz_default_plugins/TF
+      Enabled: true
+      Name: TF
+      Show Names: false
+    - Class: rviz_default_plugins/Map
+      Enabled: true
+      Name: StereoCostmap
+      Topic:
+        Value: /stereo/costmap
+      Alpha: 0.55
+      Color Scheme: costmap
+    - Class: rviz_default_plugins/PointCloud2
+      Enabled: true
+      Name: StereoDepthPoints
+      Topic:
+        Value: /stereo/depth_points
+      Size (Pixels): 3
+      Style: Flat Squares
+      Color Transformer: AxisColor
+      Axis: Z
+    - Class: rviz_default_plugins/Path
+      Enabled: true
+      Name: AStarPlannedPath
+      Topic:
+        Value: /planned_path
+      Color: 0; 180; 60
+      Line Width: 0.05
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: ArenaZones
+      Topic:
+        Value: /arena/zone_markers
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: DetectedRocksAndCraters
+      Topic:
+        Value: /stereo/obstacle_markers
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: GapConfidenceMarkers
+      Topic:
+        Value: /stereo/gap_markers
+    - Class: rviz_default_plugins/Image
+      Enabled: true
+      Name: OV9281_Left_Camera
+      Topic:
+        Value: /ov9281_left/image_raw
+      Normalize Range: true
+    - Class: rviz_default_plugins/Image
+      Enabled: true
+      Name: OV9281_Right_Camera
+      Topic:
+        Value: /ov9281_right/image_raw
+      Normalize Range: true
+    - Class: rviz_default_plugins/Image
+      Enabled: true
+      Name: Stereo_Gap_Confidence_View
+      Topic:
+        Value: /stereo/debug_image
+      Normalize Range: true
+  Global Options:
+    Background Color: 245; 247; 250
+    Fixed Frame: world
+    Frame Rate: 20
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Select
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 10.5
+      Focal Point:
+        X: 4.5
+        Y: 2.5
+        Z: 0.3
+      Pitch: 0.85
+      Yaw: -1.57
+Window Geometry:
+  Height: 900
+  Width: 1440
+  OV9281_Left_Camera:
+    collapsed: false
+  OV9281_Right_Camera:
+    collapsed: false
+  Stereo_Gap_Confidence_View:
+    collapsed: false

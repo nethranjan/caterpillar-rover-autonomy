@@ -1,0 +1,679 @@
+<?xml version="1.0" ?>
+<!--
+  Shaastra 2027 - Caterpillar Autonomy Challenge Arena (Ignition Gazebo 6 / Fortress)
+  High-detail PBR graphics + deterministic 9m x 5m arena + included 4WD Intel i5 Rover.
+-->
+<sdf version="1.8">
+  <world name="caterpillar_arena">
+
+    <physics name="2ms" type="ignored">
+      <max_step_size>0.002</max_step_size>
+      <real_time_factor>1.0</real_time_factor>
+    </physics>
+
+    <!-- Required Ignition Gazebo 6 (Fortress) Systems -->
+    <plugin filename="libignition-gazebo-physics-system.so" name="ignition::gazebo::systems::Physics"/>
+    <plugin filename="libignition-gazebo-user-commands-system.so" name="ignition::gazebo::systems::UserCommands"/>
+    <plugin filename="libignition-gazebo-scene-broadcaster-system.so" name="ignition::gazebo::systems::SceneBroadcaster"/>
+    <plugin filename="libignition-gazebo-sensors-system.so" name="ignition::gazebo::systems::Sensors">
+      <render_engine>ogre2</render_engine>
+    </plugin>
+    <plugin filename="libignition-gazebo-imu-system.so" name="ignition::gazebo::systems::Imu"/>
+    <plugin filename="librandom_rocks_system.so" name="caterpillar_arena::RandomRocksSystem"/>
+
+    <!-- Realistic Competition Hall Scene & Atmospheric Lighting -->
+    <scene>
+      <ambient>0.52 0.54 0.58 1.0</ambient>
+      <background>0.46 0.66 0.86 1.0</background>
+      <shadows>true</shadows>
+      <grid>false</grid>
+    </scene>
+
+    <!-- Primary Angled Key Light (highlights sand ripples, crater slopes & rocks) -->
+    <light type="directional" name="arena_sun">
+      <cast_shadows>true</cast_shadows>
+      <pose>4.5 2.5 10.0 0 0 0</pose>
+      <diffuse>1.0 0.95 0.88 1</diffuse>
+      <specular>0.35 0.35 0.35 1</specular>
+      <attenuation><range>100</range><constant>0.9</constant><linear>0.01</linear><quadratic>0.001</quadratic></attenuation>
+      <direction>-0.45 0.32 -0.83</direction>
+    </light>
+
+    <!-- Cool Overhead Fill Light -->
+    <light type="directional" name="sky_fill">
+      <cast_shadows>false</cast_shadows>
+      <pose>4.5 2.5 8.0 0 0 0</pose>
+      <diffuse>0.38 0.46 0.56 1</diffuse>
+      <specular>0.08 0.08 0.08 1</specular>
+      <direction>0.40 -0.35 -0.85</direction>
+    </light>
+
+    <!-- Overhead Gantry Point Lights for realistic Moon-Yard highlights -->
+    <light type="point" name="gantry_lamp_west">
+      <pose>2.2 2.5 3.6 0 0 0</pose>
+      <diffuse>0.95 0.92 0.85 1</diffuse>
+      <specular>0.4 0.4 0.4 1</specular>
+      <attenuation><range>14</range><constant>0.4</constant><linear>0.08</linear><quadratic>0.02</quadratic></attenuation>
+      <cast_shadows>false</cast_shadows>
+    </light>
+    <light type="point" name="gantry_lamp_east">
+      <pose>6.8 2.5 3.6 0 0 0</pose>
+      <diffuse>0.95 0.92 0.85 1</diffuse>
+      <specular>0.4 0.4 0.4 1</specular>
+      <attenuation><range>14</range><constant>0.4</constant><linear>0.08</linear><quadratic>0.02</quadratic></attenuation>
+      <cast_shadows>false</cast_shadows>
+    </light>
+
+    <!-- Outer Concrete Competition Hall Floor with PBR Normal Map -->
+    <model name="facility_floor">
+      <static>true</static>
+      <pose>4.5 2.5 0.0 0 0 0</pose>
+      <link name="link">
+        <collision name="collision">
+          <geometry><plane><normal>0 0 1</normal><size>28 24</size></plane></geometry>
+        </collision>
+        <visual name="visual">
+          <geometry><plane><normal>0 0 1</normal><size>28 24</size></plane></geometry>
+          <material>
+            <ambient>0.75 0.78 0.82 1</ambient>
+            <diffuse>0.90 0.92 0.95 1</diffuse>
+            <pbr>
+              <metal>
+                <albedo_map>../models/caterpillar_arena/materials/textures/floor_albedo.png</albedo_map>
+                <normal_map>../models/caterpillar_arena/materials/textures/floor_normal.png</normal_map>
+                <roughness>0.78</roughness>
+                <metalness>0.05</metalness>
+              </metal>
+            </pbr>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- 9.0 m x 5.0 m x 0.30 m Tilled Sand Bed with Full PBR Albedo + Normal + Roughness -->
+    <model name="sand_terrain">
+      <static>true</static>
+      <pose>0 0 0 0 0 0</pose>
+      <link name="link">
+        <collision name="collision">
+          <geometry><mesh><uri>../models/caterpillar_arena/meshes/sand_terrain.stl</uri></mesh></geometry>
+          <surface><friction><ode><mu>0.82</mu><mu2>0.82</mu2></ode></friction><contact><ode><kp>80000</kp><kd>400</kd><min_depth>0.002</min_depth></ode></contact></surface>
+        </collision>
+        <visual name="visual">
+          <geometry><mesh><uri>../models/caterpillar_arena/meshes/sand_terrain.obj</uri></mesh></geometry>
+          <material>
+            <ambient>0.95 0.92 0.88 1</ambient>
+            <diffuse>1.0 1.0 1.0 1</diffuse>
+            <specular>0.06 0.06 0.06 1</specular>
+            <pbr>
+              <metal>
+                <albedo_map>../models/caterpillar_arena/materials/textures/sand_albedo.png</albedo_map>
+                <normal_map>../models/caterpillar_arena/materials/textures/sand_normal.png</normal_map>
+                <roughness_map>../models/caterpillar_arena/materials/textures/sand_roughness.png</roughness_map>
+                <metalness>0.0</metalness>
+              </metal>
+            </pbr>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- Detailed Timber + Steel Ribbed Containment Walls + CAT Safety-Yellow Rails & Corner Posts -->
+    <model name="arena_walls">
+      <static>true</static>
+      <link name="walls_link">
+        <!-- South Wall -->
+        <collision name="south_col"><pose>4.5 -0.075 0.525 0 0 0</pose><geometry><box><size>9.30 0.15 1.05</size></box></geometry></collision>
+        <visual name="south_wood">
+          <pose>4.5 -0.075 0.495 0 0 0</pose><geometry><box><size>9.30 0.15 0.99</size></box></geometry>
+          <material><ambient>0.8 0.8 0.8 1</ambient><diffuse>1 1 1 1</diffuse><pbr><metal><albedo_map>../models/caterpillar_arena/materials/textures/wood_albedo.png</albedo_map><normal_map>../models/caterpillar_arena/materials/textures/wood_normal.png</normal_map><roughness>0.82</roughness></metal></pbr></material>
+        </visual>
+        <visual name="south_cap">
+          <pose>4.5 -0.075 1.02 0 0 0</pose><geometry><box><size>9.32 0.18 0.06</size></box></geometry>
+          <material><ambient>0.90 0.68 0.05 1</ambient><diffuse>0.98 0.76 0.06 1</diffuse><pbr><metal><metalness>0.2</metalness><roughness>0.4</roughness></metal></pbr></material>
+        </visual>
+
+        <!-- North Wall -->
+        <collision name="north_col"><pose>4.5 5.075 0.525 0 0 0</pose><geometry><box><size>9.30 0.15 1.05</size></box></geometry></collision>
+        <visual name="north_wood">
+          <pose>4.5 5.075 0.495 0 0 0</pose><geometry><box><size>9.30 0.15 0.99</size></box></geometry>
+          <material><ambient>0.8 0.8 0.8 1</ambient><diffuse>1 1 1 1</diffuse><pbr><metal><albedo_map>../models/caterpillar_arena/materials/textures/wood_albedo.png</albedo_map><normal_map>../models/caterpillar_arena/materials/textures/wood_normal.png</normal_map><roughness>0.82</roughness></metal></pbr></material>
+        </visual>
+        <visual name="north_cap">
+          <pose>4.5 5.075 1.02 0 0 0</pose><geometry><box><size>9.32 0.18 0.06</size></box></geometry>
+          <material><ambient>0.90 0.68 0.05 1</ambient><diffuse>0.98 0.76 0.06 1</diffuse><pbr><metal><metalness>0.2</metalness><roughness>0.4</roughness></metal></pbr></material>
+        </visual>
+
+        <!-- West Wall -->
+        <collision name="west_col"><pose>-0.075 2.5 0.525 0 0 0</pose><geometry><box><size>0.15 5.00 1.05</size></box></geometry></collision>
+        <visual name="west_wood">
+          <pose>-0.075 2.5 0.495 0 0 0</pose><geometry><box><size>0.15 5.00 0.99</size></box></geometry>
+          <material><ambient>0.8 0.8 0.8 1</ambient><diffuse>1 1 1 1</diffuse><pbr><metal><albedo_map>../models/caterpillar_arena/materials/textures/wood_albedo.png</albedo_map><normal_map>../models/caterpillar_arena/materials/textures/wood_normal.png</normal_map><roughness>0.82</roughness></metal></pbr></material>
+        </visual>
+        <visual name="west_cap">
+          <pose>-0.075 2.5 1.02 0 0 0</pose><geometry><box><size>0.18 5.02 0.06</size></box></geometry>
+          <material><ambient>0.90 0.68 0.05 1</ambient><diffuse>0.98 0.76 0.06 1</diffuse><pbr><metal><metalness>0.2</metalness><roughness>0.4</roughness></metal></pbr></material>
+        </visual>
+
+        <!-- East Wall -->
+        <collision name="east_col"><pose>9.075 2.5 0.525 0 0 0</pose><geometry><box><size>0.15 5.00 1.05</size></box></geometry></collision>
+        <visual name="east_wood">
+          <pose>9.075 2.5 0.495 0 0 0</pose><geometry><box><size>0.15 5.00 0.99</size></box></geometry>
+          <material><ambient>0.8 0.8 0.8 1</ambient><diffuse>1 1 1 1</diffuse><pbr><metal><albedo_map>../models/caterpillar_arena/materials/textures/wood_albedo.png</albedo_map><normal_map>../models/caterpillar_arena/materials/textures/wood_normal.png</normal_map><roughness>0.82</roughness></metal></pbr></material>
+        </visual>
+        <visual name="east_cap">
+          <pose>9.075 2.5 1.02 0 0 0</pose><geometry><box><size>0.18 5.02 0.06</size></box></geometry>
+          <material><ambient>0.90 0.68 0.05 1</ambient><diffuse>0.98 0.76 0.06 1</diffuse><pbr><metal><metalness>0.2</metalness><roughness>0.4</roughness></metal></pbr></material>
+        </visual>
+
+        <!-- 4 Hazard-Striped Corner Posts -->
+        <visual name="corner_sw"><pose>-0.10 -0.10 0.56 0 0 0</pose><geometry><box><size>0.20 0.20 1.12</size></box></geometry><material><ambient>0.9 0.9 0.9 1</ambient><diffuse>1 1 1 1</diffuse><pbr><metal><albedo_map>../models/caterpillar_arena/materials/textures/hazard_yellow.png</albedo_map></metal></pbr></material></visual>
+        <visual name="corner_nw"><pose>-0.10 5.10 0.56 0 0 0</pose><geometry><box><size>0.20 0.20 1.12</size></box></geometry><material><ambient>0.9 0.9 0.9 1</ambient><diffuse>1 1 1 1</diffuse><pbr><metal><albedo_map>../models/caterpillar_arena/materials/textures/hazard_yellow.png</albedo_map></metal></pbr></material></visual>
+        <visual name="corner_se"><pose>9.10 -0.10 0.56 0 0 0</pose><geometry><box><size>0.20 0.20 1.12</size></box></geometry><material><ambient>0.9 0.9 0.9 1</ambient><diffuse>1 1 1 1</diffuse><pbr><metal><albedo_map>../models/caterpillar_arena/materials/textures/hazard_yellow.png</albedo_map></metal></pbr></material></visual>
+        <visual name="corner_ne"><pose>9.10 5.10 0.56 0 0 0</pose><geometry><box><size>0.20 0.20 1.12</size></box></geometry><material><ambient>0.9 0.9 0.9 1</ambient><diffuse>1 1 1 1</diffuse><pbr><metal><albedo_map>../models/caterpillar_arena/materials/textures/hazard_yellow.png</albedo_map></metal></pbr></material></visual>
+
+        <!-- External Steel Support Ribs along North & South walls -->
+        <visual name="rib_s1"><pose>2.0 -0.18 0.52 0 0 0</pose><geometry><box><size>0.08 0.08 1.04</size></box></geometry><material><ambient>0.18 0.20 0.24 1</ambient><diffuse>0.24 0.27 0.32 1</diffuse></material></visual>
+        <visual name="rib_s2"><pose>4.5 -0.18 0.52 0 0 0</pose><geometry><box><size>0.08 0.08 1.04</size></box></geometry><material><ambient>0.18 0.20 0.24 1</ambient><diffuse>0.24 0.27 0.32 1</diffuse></material></visual>
+        <visual name="rib_s3"><pose>7.5 -0.18 0.52 0 0 0</pose><geometry><box><size>0.08 0.08 1.04</size></box></geometry><material><ambient>0.18 0.20 0.24 1</ambient><diffuse>0.24 0.27 0.32 1</diffuse></material></visual>
+        <visual name="rib_n1"><pose>2.0 5.18 0.52 0 0 0</pose><geometry><box><size>0.08 0.08 1.04</size></box></geometry><material><ambient>0.18 0.20 0.24 1</ambient><diffuse>0.24 0.27 0.32 1</diffuse></material></visual>
+        <visual name="rib_n2"><pose>4.5 5.18 0.52 0 0 0</pose><geometry><box><size>0.08 0.08 1.04</size></box></geometry><material><ambient>0.18 0.20 0.24 1</ambient><diffuse>0.24 0.27 0.32 1</diffuse></material></visual>
+        <visual name="rib_n3"><pose>7.5 5.18 0.52 0 0 0</pose><geometry><box><size>0.08 0.08 1.04</size></box></geometry><material><ambient>0.18 0.20 0.24 1</ambient><diffuse>0.24 0.27 0.32 1</diffuse></material></visual>
+      </link>
+    </model>
+
+    <!-- Competition Props: Starting Zone ArUco Marker (25cm x 25cm, <=60cm height per Page 12) + Overhead Light Truss -->
+    <model name="arena_props">
+      <static>true</static>
+      <link name="props_link">
+        <!-- 25cm x 25cm ArUco Fiducial Marker on West Starting Zone Wall -->
+        <visual name="starting_aruco_board">
+          <pose>0.006 3.25 0.58 0 0 0</pose>
+          <geometry><box><size>0.012 0.25 0.25</size></box></geometry>
+          <material>
+            <ambient>0.95 0.95 0.95 1</ambient><diffuse>1 1 1 1</diffuse>
+            <pbr><metal><albedo_map>../models/caterpillar_arena/materials/textures/aruco_marker.png</albedo_map></metal></pbr>
+          </material>
+        </visual>
+
+        <!-- Overhead Aluminum Lighting Gantry Truss (visual-only) -->
+        <visual name="truss_post_sw"><pose>-0.25 -0.25 2.0 0 0 0</pose><geometry><cylinder><radius>0.04</radius><length>4.0</length></cylinder></geometry><material><ambient>0.25 0.27 0.30 1</ambient><diffuse>0.35 0.38 0.42 1</diffuse></material></visual>
+        <visual name="truss_post_nw"><pose>-0.25 5.25 2.0 0 0 0</pose><geometry><cylinder><radius>0.04</radius><length>4.0</length></cylinder></geometry><material><ambient>0.25 0.27 0.30 1</ambient><diffuse>0.35 0.38 0.42 1</diffuse></material></visual>
+        <visual name="truss_post_se"><pose>9.25 -0.25 2.0 0 0 0</pose><geometry><cylinder><radius>0.04</radius><length>4.0</length></cylinder></geometry><material><ambient>0.25 0.27 0.30 1</ambient><diffuse>0.35 0.38 0.42 1</diffuse></material></visual>
+        <visual name="truss_post_ne"><pose>9.25 5.25 2.0 0 0 0</pose><geometry><cylinder><radius>0.04</radius><length>4.0</length></cylinder></geometry><material><ambient>0.25 0.27 0.30 1</ambient><diffuse>0.35 0.38 0.42 1</diffuse></material></visual>
+        <visual name="truss_beam_south"><pose>4.5 -0.25 3.95 0 1.5708 0</pose><geometry><cylinder><radius>0.04</radius><length>9.55</length></cylinder></geometry><material><ambient>0.25 0.27 0.30 1</ambient><diffuse>0.35 0.38 0.42 1</diffuse></material></visual>
+        <visual name="truss_beam_north"><pose>4.5 5.25 3.95 0 1.5708 0</pose><geometry><cylinder><radius>0.04</radius><length>9.55</length></cylinder></geometry><material><ambient>0.25 0.27 0.30 1</ambient><diffuse>0.35 0.38 0.42 1</diffuse></material></visual>
+        <visual name="truss_cross_w"><pose>2.2 2.5 3.95 1.5708 0 0</pose><geometry><cylinder><radius>0.035</radius><length>5.55</length></cylinder></geometry><material><ambient>0.25 0.27 0.30 1</ambient><diffuse>0.35 0.38 0.42 1</diffuse></material></visual>
+        <visual name="truss_cross_e"><pose>6.8 2.5 3.95 1.5708 0 0</pose><geometry><cylinder><radius>0.035</radius><length>5.55</length></cylinder></geometry><material><ambient>0.25 0.27 0.30 1</ambient><diffuse>0.35 0.38 0.42 1</diffuse></material></visual>
+        <visual name="lamp_fixture_w"><pose>2.2 2.5 3.88 0 0 0</pose><geometry><box><size>0.35 0.50 0.08</size></box></geometry><material><ambient>0.9 0.9 0.85 1</ambient><diffuse>1 1 0.95 1</diffuse><emissive>0.95 0.92 0.80 1</emissive></material></visual>
+        <visual name="lamp_fixture_e"><pose>6.8 2.5 3.88 0 0 0</pose><geometry><box><size>0.35 0.50 0.08</size></box></geometry><material><ambient>0.9 0.9 0.85 1</ambient><diffuse>1 1 0.95 1</diffuse><emissive>0.95 0.92 0.80 1</emissive></material></visual>
+
+        <!-- Target Berm Visual Corner Pylons (non-colliding, marks 1.25m x 0.90m target) -->
+        <visual name="berm_cone_1"><pose>0.375 0.30 0.330 0 0 0</pose><geometry><cylinder><radius>0.025</radius><length>0.06</length></cylinder></geometry><material><ambient>0.9 0.25 0.05 1</ambient><diffuse>0.98 0.32 0.08 1</diffuse></material></visual>
+        <visual name="berm_cone_2"><pose>1.625 0.30 0.330 0 0 0</pose><geometry><cylinder><radius>0.025</radius><length>0.06</length></cylinder></geometry><material><ambient>0.9 0.25 0.05 1</ambient><diffuse>0.98 0.32 0.08 1</diffuse></material></visual>
+        <visual name="berm_cone_3"><pose>0.375 1.20 0.330 0 0 0</pose><geometry><cylinder><radius>0.025</radius><length>0.06</length></cylinder></geometry><material><ambient>0.9 0.25 0.05 1</ambient><diffuse>0.98 0.32 0.08 1</diffuse></material></visual>
+        <visual name="berm_cone_4"><pose>1.625 1.20 0.330 0 0 0</pose><geometry><cylinder><radius>0.025</radius><length>0.06</length></cylinder></geometry><material><ambient>0.9 0.25 0.05 1</ambient><diffuse>0.98 0.32 0.08 1</diffuse></material></visual>
+      </link>
+    </model>
+
+    <!-- Fixed Deterministic High-Detail Boulders in Obstacle Zone (PBR Albedo + Normal + Roughness) -->
+    <model name="obstacle_boulder_1">
+      <static>true</static>
+      <pose>2.75 4.05 0.295 0 0 0.4</pose>
+      <link name="link">
+        <collision name="collision"><geometry><mesh><uri>../models/caterpillar_arena/meshes/rock_1.stl</uri></mesh></geometry></collision>
+        <visual name="visual">
+          <geometry><mesh><uri>../models/caterpillar_arena/meshes/rock_1.obj</uri></mesh></geometry>
+          <material>
+            <ambient>0.9 0.9 0.9 1</ambient><diffuse>1 1 1 1</diffuse>
+            <pbr><metal><albedo_map>../models/caterpillar_arena/materials/textures/rock_rust.png</albedo_map><normal_map>../models/caterpillar_arena/materials/textures/rock_normal.png</normal_map><roughness_map>../models/caterpillar_arena/materials/textures/rock_roughness.png</roughness_map><metalness>0.0</metalness></metal></pbr>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <model name="obstacle_boulder_2">
+      <static>true</static>
+      <pose>2.65 1.85 0.295 0 0 1.1</pose>
+      <link name="link">
+        <collision name="collision"><geometry><mesh><uri>../models/caterpillar_arena/meshes/rock_2.stl</uri></mesh></geometry></collision>
+        <visual name="visual">
+          <geometry><mesh><uri>../models/caterpillar_arena/meshes/rock_2.obj</uri></mesh></geometry>
+          <material>
+            <ambient>0.9 0.9 0.9 1</ambient><diffuse>1 1 1 1</diffuse>
+            <pbr><metal><albedo_map>../models/caterpillar_arena/materials/textures/rock_ochre.png</albedo_map><normal_map>../models/caterpillar_arena/materials/textures/rock_normal.png</normal_map><roughness_map>../models/caterpillar_arena/materials/textures/rock_roughness.png</roughness_map><metalness>0.0</metalness></metal></pbr>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <model name="obstacle_boulder_3">
+      <static>true</static>
+      <pose>3.45 0.85 0.295 0 0 2.3</pose>
+      <link name="link">
+        <collision name="collision"><geometry><mesh><uri>../models/caterpillar_arena/meshes/rock_3.stl</uri></mesh></geometry></collision>
+        <visual name="visual">
+          <geometry><mesh><uri>../models/caterpillar_arena/meshes/rock_3.obj</uri></mesh></geometry>
+          <material>
+            <ambient>0.9 0.9 0.9 1</ambient><diffuse>1 1 1 1</diffuse>
+            <pbr><metal><albedo_map>../models/caterpillar_arena/materials/textures/rock_basalt.png</albedo_map><normal_map>../models/caterpillar_arena/materials/textures/rock_normal.png</normal_map><roughness_map>../models/caterpillar_arena/materials/textures/rock_roughness.png</roughness_map><metalness>0.0</metalness></metal></pbr>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <model name="obstacle_boulder_4">
+      <static>true</static>
+      <pose>5.10 1.65 0.295 0 0 0.8</pose>
+      <link name="link">
+        <collision name="collision"><geometry><mesh><uri>../models/caterpillar_arena/meshes/rock_4.stl</uri></mesh></geometry></collision>
+        <visual name="visual">
+          <geometry><mesh><uri>../models/caterpillar_arena/meshes/rock_4.obj</uri></mesh></geometry>
+          <material>
+            <ambient>0.9 0.9 0.9 1</ambient><diffuse>1 1 1 1</diffuse>
+            <pbr><metal><albedo_map>../models/caterpillar_arena/materials/textures/rock_rust.png</albedo_map><normal_map>../models/caterpillar_arena/materials/textures/rock_normal.png</normal_map><roughness_map>../models/caterpillar_arena/materials/textures/rock_roughness.png</roughness_map><metalness>0.0</metalness></metal></pbr>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <model name="obstacle_boulder_5">
+      <static>true</static>
+      <pose>5.45 4.25 0.295 0 0 1.9</pose>
+      <link name="link">
+        <collision name="collision"><geometry><mesh><uri>../models/caterpillar_arena/meshes/rock_5.stl</uri></mesh></geometry></collision>
+        <visual name="visual">
+          <geometry><mesh><uri>../models/caterpillar_arena/meshes/rock_5.obj</uri></mesh></geometry>
+          <material>
+            <ambient>0.9 0.9 0.9 1</ambient><diffuse>1 1 1 1</diffuse>
+            <pbr><metal><albedo_map>../models/caterpillar_arena/materials/textures/rock_ochre.png</albedo_map><normal_map>../models/caterpillar_arena/materials/textures/rock_normal.png</normal_map><roughness_map>../models/caterpillar_arena/materials/textures/rock_roughness.png</roughness_map><metalness>0.0</metalness></metal></pbr>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <model name="obstacle_boulder_6">
+      <static>true</static>
+      <pose>6.55 2.70 0.295 0 0 2.7</pose>
+      <link name="link">
+        <collision name="collision"><geometry><mesh><uri>../models/caterpillar_arena/meshes/rock_6.stl</uri></mesh></geometry></collision>
+        <visual name="visual">
+          <geometry><mesh><uri>../models/caterpillar_arena/meshes/rock_6.obj</uri></mesh></geometry>
+          <material>
+            <ambient>0.9 0.9 0.9 1</ambient><diffuse>1 1 1 1</diffuse>
+            <pbr><metal><albedo_map>../models/caterpillar_arena/materials/textures/rock_basalt.png</albedo_map><normal_map>../models/caterpillar_arena/materials/textures/rock_normal.png</normal_map><roughness_map>../models/caterpillar_arena/materials/textures/rock_roughness.png</roughness_map><metalness>0.0</metalness></metal></pbr>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- Excavation Zone is kept free of boulders -->
+
+    <!-- 4WD Caterpillar Autonomy Rover with Intel i5 Mini PC (placed in Starting Zone) -->
+    <model name="caterpillar_rover">
+        <pose>1.00 3.25 0.305 0 0 0</pose>
+    
+        <link name="base_footprint"/>
+    
+        <joint name="base_joint" type="fixed">
+          <parent>base_footprint</parent>
+          <child>base_link</child>
+        </joint>
+    
+        <link name="base_link">
+          <inertial>
+            <pose>0 0 0.16 0 0 0</pose>
+            <mass>18.5</mass>
+            <inertia>
+              <ixx>0.42</ixx><ixy>0</ixy><ixz>0</ixz>
+              <iyy>0.74</iyy><iyz>0</iyz>
+              <izz>0.92</izz>
+            </inertia>
+          </inertial>
+    
+          <!-- Lower & Upper Brushed Aluminum Chassis Decks (0.620m x 0.417m) -->
+          <collision name="lower_deck_col">
+            <pose>0 0 0.122 0 0 0</pose>
+            <geometry><box><size>0.620 0.417 0.005</size></box></geometry>
+          </collision>
+          <visual name="lower_deck_vis">
+            <pose>0 0 0.122 0 0 0</pose>
+            <geometry><box><size>0.620 0.417 0.005</size></box></geometry>
+            <material>
+              <ambient>0.72 0.75 0.79 1</ambient>
+              <diffuse>0.82 0.85 0.89 1</diffuse>
+              <specular>0.6 0.6 0.6 1</specular>
+              <pbr><metal><metalness>0.75</metalness><roughness>0.32</roughness></metal></pbr>
+            </material>
+          </visual>
+    
+          <collision name="upper_deck_col">
+            <pose>0 0 0.177 0 0 0</pose>
+            <geometry><box><size>0.620 0.417 0.005</size></box></geometry>
+          </collision>
+          <visual name="upper_deck_vis">
+            <pose>0 0 0.177 0 0 0</pose>
+            <geometry><box><size>0.620 0.417 0.005</size></box></geometry>
+            <material>
+              <ambient>0.72 0.75 0.79 1</ambient>
+              <diffuse>0.82 0.85 0.89 1</diffuse>
+              <specular>0.6 0.6 0.6 1</specular>
+              <pbr><metal><metalness>0.75</metalness><roughness>0.32</roughness></metal></pbr>
+            </material>
+          </visual>
+    
+          <!-- 4x Brass/Gold Deck Standoffs (50mm) -->
+          <visual name="standoff_1"><pose>0.295 0.195 0.1495 0 0 0</pose><geometry><cylinder><radius>0.006</radius><length>0.050</length></cylinder></geometry><material><ambient>0.8 0.6 0.2 1</ambient><diffuse>0.9 0.7 0.25 1</diffuse></material></visual>
+          <visual name="standoff_2"><pose>0.295 -0.195 0.1495 0 0 0</pose><geometry><cylinder><radius>0.006</radius><length>0.050</length></cylinder></geometry><material><ambient>0.8 0.6 0.2 1</ambient><diffuse>0.9 0.7 0.25 1</diffuse></material></visual>
+          <visual name="standoff_3"><pose>-0.295 0.195 0.1495 0 0 0</pose><geometry><cylinder><radius>0.006</radius><length>0.050</length></cylinder></geometry><material><ambient>0.8 0.6 0.2 1</ambient><diffuse>0.9 0.7 0.25 1</diffuse></material></visual>
+          <visual name="standoff_4"><pose>-0.295 -0.195 0.1495 0 0 0</pose><geometry><cylinder><radius>0.006</radius><length>0.050</length></cylinder></geometry><material><ambient>0.8 0.6 0.2 1</ambient><diffuse>0.9 0.7 0.25 1</diffuse></material></visual>
+    
+          <!-- Acrylic Enclosure Walls -->
+          <visual name="glass_left"><pose>0 0.205 0.1495 0 0 0</pose><geometry><box><size>0.610 0.004 0.050</size></box></geometry><material><ambient>0.20 0.65 0.85 1</ambient><diffuse>0.28 0.78 0.96 1</diffuse></material></visual>
+          <visual name="glass_right"><pose>0 -0.205 0.1495 0 0 0</pose><geometry><box><size>0.610 0.004 0.050</size></box></geometry><material><ambient>0.20 0.65 0.85 1</ambient><diffuse>0.28 0.78 0.96 1</diffuse></material></visual>
+          <visual name="glass_rear"><pose>-0.305 0 0.1495 0 0 0</pose><geometry><box><size>0.004 0.408 0.050</size></box></geometry><material><ambient>0.20 0.65 0.85 1</ambient><diffuse>0.28 0.78 0.96 1</diffuse></material></visual>
+    
+          <!-- Intel i5 Mini PC -->
+          <visual name="intel_i5_minipc_body">
+            <pose>0.080 0.075 0.201 0 0 0</pose>
+            <geometry><box><size>0.117 0.112 0.042</size></box></geometry>
+            <material>
+              <ambient>0.14 0.17 0.22 1</ambient><diffuse>0.20 0.24 0.30 1</diffuse>
+              <pbr><metal><metalness>0.65</metalness><roughness>0.35</roughness></metal></pbr>
+            </material>
+          </visual>
+          <visual name="intel_i5_minipc_top_plate">
+            <pose>0.080 0.075 0.223 0 0 0</pose>
+            <geometry><box><size>0.105 0.100 0.003</size></box></geometry>
+            <material><ambient>0.08 0.09 0.11 1</ambient><diffuse>0.12 0.13 0.16 1</diffuse></material>
+          </visual>
+          <visual name="intel_i5_badge_led">
+            <pose>0.139 0.075 0.206 0 0 0</pose>
+            <geometry><box><size>0.003 0.045 0.008</size></box></geometry>
+            <material><ambient>0.0 0.55 1.0 1</ambient><diffuse>0.05 0.65 1.0 1</diffuse><emissive>0.05 0.55 1.0 1</emissive></material>
+          </visual>
+    
+          <!-- Arduino Mega 2560 Controller Board (teal-blue PCB) -->
+          <visual name="arduino_mega_pcb">
+            <pose>0.080 -0.070 0.188 0 0 0</pose>
+            <geometry><box><size>0.102 0.053 0.015</size></box></geometry>
+            <material><ambient>0.0 0.42 0.50 1</ambient><diffuse>0.02 0.56 0.66 1</diffuse></material>
+          </visual>
+    
+          <!-- Battery Pack (24V 10Ah / 12V 20Ah compact lithium pack) -->
+          <visual name="battery_pack">
+            <pose>-0.045 -0.020 0.149 0 0 0</pose>
+            <geometry><box><size>0.160 0.130 0.052</size></box></geometry>
+            <material><ambient>0.08 0.38 0.85 1</ambient><diffuse>0.10 0.48 0.96 1</diffuse></material>
+          </visual>
+    
+          <!-- 4x BTS7960B 43A Motor Drivers -->
+          <visual name="driver_1"><pose>0.140 -0.115 0.140 0 0 0</pose><geometry><box><size>0.050 0.050 0.032</size></box></geometry><material><ambient>0.10 0.25 0.72 1</ambient><diffuse>0.14 0.34 0.88 1</diffuse></material></visual>
+          <visual name="driver_2"><pose>0.080 -0.115 0.140 0 0 0</pose><geometry><box><size>0.050 0.050 0.032</size></box></geometry><material><ambient>0.10 0.25 0.72 1</ambient><diffuse>0.14 0.34 0.88 1</diffuse></material></visual>
+          <visual name="driver_3"><pose>-0.140 -0.115 0.140 0 0 0</pose><geometry><box><size>0.050 0.050 0.032</size></box></geometry><material><ambient>0.10 0.25 0.72 1</ambient><diffuse>0.14 0.34 0.88 1</diffuse></material></visual>
+          <visual name="driver_4"><pose>-0.080 -0.115 0.140 0 0 0</pose><geometry><box><size>0.050 0.050 0.032</size></box></geometry><material><ambient>0.10 0.25 0.72 1</ambient><diffuse>0.14 0.34 0.88 1</diffuse></material></visual>
+    
+          <!-- 4x Rhino IG32 60RPM Planetary Gear Motors -->
+          <visual name="motor_fl"><pose>0.200 0.185 0.100 1.5708 0 0</pose><geometry><cylinder><radius>0.016</radius><length>0.096</length></cylinder></geometry><material><ambient>0.75 0.58 0.18 1</ambient><diffuse>0.88 0.70 0.24 1</diffuse></material></visual>
+          <visual name="motor_fr"><pose>0.200 -0.185 0.100 1.5708 0 0</pose><geometry><cylinder><radius>0.016</radius><length>0.096</length></cylinder></geometry><material><ambient>0.75 0.58 0.18 1</ambient><diffuse>0.88 0.70 0.24 1</diffuse></material></visual>
+          <visual name="motor_rl"><pose>-0.200 0.185 0.100 1.5708 0 0</pose><geometry><cylinder><radius>0.016</radius><length>0.096</length></cylinder></geometry><material><ambient>0.75 0.58 0.18 1</ambient><diffuse>0.88 0.70 0.24 1</diffuse></material></visual>
+          <visual name="motor_rr"><pose>-0.200 -0.185 0.100 1.5708 0 0</pose><geometry><cylinder><radius>0.016</radius><length>0.096</length></cylinder></geometry><material><ambient>0.75 0.58 0.18 1</ambient><diffuse>0.88 0.70 0.24 1</diffuse></material></visual>
+    
+          <!-- 3x Servos: 1x Conveyor Hinge Servo + 2x Bucket Tilting Servos -->
+          <visual name="servo_conveyor_hinge">
+            <pose>0.168 0.0 0.196 0 0 0</pose>
+            <geometry><box><size>0.054 0.040 0.038</size></box></geometry>
+            <material><ambient>0.78 0.30 0.05 1</ambient><diffuse>0.92 0.38 0.08 1</diffuse></material>
+          </visual>
+          <visual name="servo_bucket_tilt_left">
+            <pose>-0.285 0.150 0.196 0 0 0</pose>
+            <geometry><box><size>0.054 0.038 0.038</size></box></geometry>
+            <material><ambient>0.78 0.30 0.05 1</ambient><diffuse>0.92 0.38 0.08 1</diffuse></material>
+          </visual>
+          <visual name="servo_bucket_tilt_right">
+            <pose>-0.285 -0.150 0.196 0 0 0</pose>
+            <geometry><box><size>0.054 0.038 0.038</size></box></geometry>
+            <material><ambient>0.78 0.30 0.05 1</ambient><diffuse>0.92 0.38 0.08 1</diffuse></material>
+          </visual>
+    
+          <!-- Rear Dump Payload Hopper (CAT Yellow-Orange) -->
+          <collision name="hopper_col">
+            <pose>-0.380 0.0 0.210 0 0 0</pose>
+            <geometry><box><size>0.210 0.332 0.140</size></box></geometry>
+          </collision>
+          <visual name="hopper_vis">
+            <pose>-0.380 0.0 0.210 0 0 0</pose>
+            <geometry><box><size>0.210 0.332 0.140</size></box></geometry>
+            <material>
+              <ambient>0.88 0.60 0.04 1</ambient><diffuse>0.98 0.72 0.06 1</diffuse>
+              <pbr><metal><metalness>0.2</metalness><roughness>0.45</roughness></metal></pbr>
+            </material>
+          </visual>
+    
+          <!-- Front Bucket Conveyor Chute (25 cm wide) + 5th Digging Motor -->
+          <collision name="conveyor_col">
+            <pose>0.300 0.0 0.255 0 -0.45 0</pose>
+            <geometry><box><size>0.360 0.250 0.090</size></box></geometry>
+          </collision>
+          <visual name="conveyor_vis">
+            <pose>0.300 0.0 0.255 0 -0.45 0</pose>
+            <geometry><box><size>0.360 0.250 0.090</size></box></geometry>
+            <material>
+              <ambient>0.18 0.42 0.68 1</ambient><diffuse>0.24 0.54 0.84 1</diffuse>
+              <pbr><metal><metalness>0.55</metalness><roughness>0.38</roughness></metal></pbr>
+            </material>
+          </visual>
+          <visual name="conveyor_drive_motor">
+            <pose>0.405 0.155 0.320 1.5708 0 0</pose>
+            <geometry><cylinder><radius>0.018</radius><length>0.095</length></cylinder></geometry>
+            <material><ambient>0.75 0.58 0.18 1</ambient><diffuse>0.88 0.70 0.24 1</diffuse></material>
+          </visual>
+    
+          <!-- Elevated Rigid Stereo Camera Mast Bridge (clears 25cm conveyor with 0 occlusion) -->
+          <visual name="cam_mast_left">
+            <pose>0.315 0.145 0.335 0 0.08 0</pose>
+            <geometry><box><size>0.020 0.015 0.320</size></box></geometry>
+            <material><ambient>0.25 0.28 0.32 1</ambient><diffuse>0.38 0.42 0.48 1</diffuse></material>
+          </visual>
+          <visual name="cam_mast_right">
+            <pose>0.315 -0.145 0.335 0 0.08 0</pose>
+            <geometry><box><size>0.020 0.015 0.320</size></box></geometry>
+            <material><ambient>0.25 0.28 0.32 1</ambient><diffuse>0.38 0.42 0.48 1</diffuse></material>
+          </visual>
+          <visual name="cam_crossbar">
+            <pose>0.330 0.0 0.495 0 0 0</pose>
+            <geometry><box><size>0.022 0.305 0.016</size></box></geometry>
+            <material><ambient>0.25 0.28 0.32 1</ambient><diffuse>0.38 0.42 0.48 1</diffuse></material>
+          </visual>
+    
+          <!-- COTS Red E-STOP Mushroom Button (>=40mm diameter) -->
+          <visual name="estop_base">
+            <pose>-0.220 0.150 0.192 0 0 0</pose>
+            <geometry><box><size>0.060 0.060 0.025</size></box></geometry>
+            <material><ambient>0.9 0.7 0.05 1</ambient><diffuse>0.98 0.78 0.06 1</diffuse></material>
+          </visual>
+          <visual name="estop_mushroom">
+            <pose>-0.220 0.150 0.215 0 0 0</pose>
+            <geometry><cylinder><radius>0.024</radius><length>0.024</length></cylinder></geometry>
+            <material><ambient>0.85 0.06 0.06 1</ambient><diffuse>0.98 0.10 0.10 1</diffuse><emissive>0.15 0.0 0.0 1</emissive></material>
+          </visual>
+    
+          <!-- Peacefair PZEM-031 DC Power Meter (highest visible location) -->
+          <visual name="pzem_body">
+            <pose>-0.120 -0.140 0.295 0 0 0</pose>
+            <geometry><box><size>0.050 0.090 0.025</size></box></geometry>
+            <material><ambient>0.12 0.14 0.16 1</ambient><diffuse>0.18 0.20 0.22 1</diffuse></material>
+          </visual>
+          <visual name="pzem_lcd">
+            <pose>-0.120 -0.140 0.308 0 0 0</pose>
+            <geometry><box><size>0.036 0.072 0.002</size></box></geometry>
+            <material><ambient>0.05 0.65 0.88 1</ambient><diffuse>0.08 0.80 0.98 1</diffuse><emissive>0.05 0.45 0.70 1</emissive></material>
+          </visual>
+    
+          <!-- Front Stereo Pair: 2x Waveshare OV9281 on elevated bridge (150mm baseline: +/-0.075m, z=0.495m) -->
+          <visual name="ov9281_left_pcb">
+            <pose>0.335 0.075 0.495 0 0.22 0</pose>
+            <geometry><box><size>0.006 0.025 0.025</size></box></geometry>
+            <material><ambient>0.08 0.10 0.14 1</ambient><diffuse>0.12 0.14 0.18 1</diffuse></material>
+          </visual>
+          <visual name="ov9281_left_lens">
+            <pose>0.345 0.075 0.493 0 1.7908 0</pose>
+            <geometry><cylinder><radius>0.007</radius><length>0.016</length></cylinder></geometry>
+            <material><ambient>0.04 0.04 0.05 1</ambient><diffuse>0.08 0.08 0.10 1</diffuse></material>
+          </visual>
+          <sensor name="ov9281_left" type="camera">
+            <pose>0.340 0.075 0.495 0 0.22 0</pose>
+            <topic>ov9281_left/image_raw</topic>
+            <update_rate>10</update_rate>
+            <ignition_frame_id>stereo_left_link</ignition_frame_id>
+            <camera>
+              <horizontal_fov>1.75</horizontal_fov>
+              <image><width>1280</width><height>720</height><format>L8</format></image>
+              <clip><near>0.10</near><far>15.0</far></clip>
+            </camera>
+            <always_on>1</always_on><visualize>false</visualize>
+          </sensor>
+    
+          <visual name="ov9281_right_pcb">
+            <pose>0.335 -0.075 0.495 0 0.22 0</pose>
+            <geometry><box><size>0.006 0.025 0.025</size></box></geometry>
+            <material><ambient>0.08 0.10 0.14 1</ambient><diffuse>0.12 0.14 0.18 1</diffuse></material>
+          </visual>
+          <visual name="ov9281_right_lens">
+            <pose>0.345 -0.075 0.493 0 1.7908 0</pose>
+            <geometry><cylinder><radius>0.007</radius><length>0.016</length></cylinder></geometry>
+            <material><ambient>0.04 0.04 0.05 1</ambient><diffuse>0.08 0.08 0.10 1</diffuse></material>
+          </visual>
+          <sensor name="ov9281_right" type="camera">
+            <pose>0.340 -0.075 0.495 0 0.22 0</pose>
+            <topic>ov9281_right/image_raw</topic>
+            <update_rate>10</update_rate>
+            <ignition_frame_id>stereo_right_link</ignition_frame_id>
+            <camera>
+              <horizontal_fov>1.75</horizontal_fov>
+              <image><width>1280</width><height>720</height><format>L8</format></image>
+              <clip><near>0.10</near><far>15.0</far></clip>
+            </camera>
+            <always_on>1</always_on><visualize>false</visualize>
+          </sensor>
+    
+          <!-- 4x Sharp GP2Y0A21YK0F IR Distance Sensors (0.10m - 0.80m) -->
+          <visual name="sharp_fl_vis"><pose>0.312 0.175 0.130 0 0 0</pose><geometry><box><size>0.015 0.030 0.014</size></box></geometry><material><ambient>0.1 0.1 0.1 1</ambient><diffuse>0.2 0.2 0.2 1</diffuse></material></visual>
+          <sensor name="sharp_ir_fl" type="gpu_lidar">
+            <pose>0.320 0.175 0.130 0 0.05 0</pose><topic>sharp_ir/front_left</topic><update_rate>25</update_rate>
+            <lidar><scan><horizontal><samples>3</samples><resolution>1</resolution><min_angle>-0.03</min_angle><max_angle>0.03</max_angle></horizontal></scan><range><min>0.10</min><max>0.80</max><resolution>0.01</resolution></range></lidar>
+            <always_on>1</always_on><visualize>false</visualize>
+          </sensor>
+    
+          <visual name="sharp_fr_vis"><pose>0.312 -0.175 0.130 0 0 0</pose><geometry><box><size>0.015 0.030 0.014</size></box></geometry><material><ambient>0.1 0.1 0.1 1</ambient><diffuse>0.2 0.2 0.2 1</diffuse></material></visual>
+          <sensor name="sharp_ir_fr" type="gpu_lidar">
+            <pose>0.320 -0.175 0.130 0 0.05 0</pose><topic>sharp_ir/front_right</topic><update_rate>25</update_rate>
+            <lidar><scan><horizontal><samples>3</samples><resolution>1</resolution><min_angle>-0.03</min_angle><max_angle>0.03</max_angle></horizontal></scan><range><min>0.10</min><max>0.80</max><resolution>0.01</resolution></range></lidar>
+            <always_on>1</always_on><visualize>false</visualize>
+          </sensor>
+    
+          <visual name="sharp_cl_vis"><pose>0.312 0.135 0.115 0 0.55 0</pose><geometry><box><size>0.015 0.030 0.014</size></box></geometry><material><ambient>0.1 0.1 0.1 1</ambient><diffuse>0.2 0.2 0.2 1</diffuse></material></visual>
+          <sensor name="sharp_ir_crater_l" type="gpu_lidar">
+            <pose>0.320 0.135 0.115 0 0.55 0</pose><topic>sharp_ir/crater_left</topic><update_rate>25</update_rate>
+            <lidar><scan><horizontal><samples>3</samples><resolution>1</resolution><min_angle>-0.03</min_angle><max_angle>0.03</max_angle></horizontal></scan><range><min>0.10</min><max>0.80</max><resolution>0.01</resolution></range></lidar>
+            <always_on>1</always_on><visualize>false</visualize>
+          </sensor>
+    
+          <visual name="sharp_cr_vis"><pose>0.312 -0.135 0.115 0 0.55 0</pose><geometry><box><size>0.015 0.030 0.014</size></box></geometry><material><ambient>0.1 0.1 0.1 1</ambient><diffuse>0.2 0.2 0.2 1</diffuse></material></visual>
+          <sensor name="sharp_ir_crater_r" type="gpu_lidar">
+            <pose>0.320 -0.135 0.115 0 0.55 0</pose><topic>sharp_ir/crater_right</topic><update_rate>25</update_rate>
+            <lidar><scan><horizontal><samples>3</samples><resolution>1</resolution><min_angle>-0.03</min_angle><max_angle>0.03</max_angle></horizontal></scan><range><min>0.10</min><max>0.80</max><resolution>0.01</resolution></range></lidar>
+            <always_on>1</always_on><visualize>false</visualize>
+          </sensor>
+    
+          <!-- Compass-free IMU -->
+          <sensor name="imu_sensor" type="imu">
+            <pose>0 0 0.186 0 0 0</pose>
+            <always_on>1</always_on>
+            <update_rate>50</update_rate>
+            <topic>imu</topic>
+          </sensor>
+        </link>
+    
+        <!-- 4WD Cage Wheels (High-Torque Launch 9.81 N*m / High-Speed Cruise 11.5 rad/s = 1.15 m/s) -->
+        <link name="front_left_wheel">
+          <pose>0.200 0.285 0.100 0 0 0</pose>
+          <inertial><pose>0 0 0 1.5708 0 0</pose><mass>1.5</mass><inertia><ixx>0.0042</ixx><iyy>0.0042</iyy><izz>0.0075</izz></inertia></inertial>
+          <collision name="col"><pose>0 0 0 1.5708 0 0</pose><geometry><cylinder><radius>0.100</radius><length>0.060</length></cylinder></geometry><surface><friction><ode><mu>0.82</mu><mu2>0.82</mu2></ode></friction><contact><ode><kp>80000</kp><kd>400</kd><min_depth>0.002</min_depth></ode></contact></surface></collision>
+          <visual name="vis"><geometry><mesh><uri>../models/caterpillar_rover/meshes/cage_wheel.obj</uri></mesh></geometry><material><ambient>0.18 0.20 0.24 1</ambient><diffuse>0.26 0.28 0.32 1</diffuse><pbr><metal><metalness>0.8</metalness><roughness>0.35</roughness></metal></pbr></material></visual>
+        </link>
+        <joint name="front_left_wheel_joint" type="revolute">
+          <parent>base_link</parent><child>front_left_wheel</child>
+          <axis><xyz>0 1 0</xyz><limit><lower>-1e16</lower><upper>1e16</upper><effort>9.81</effort><velocity>11.50</velocity></limit><dynamics><damping>0.04</damping><friction>0.03</friction></dynamics></axis>
+        </joint>
+    
+        <link name="front_right_wheel">
+          <pose>0.200 -0.285 0.100 0 0 0</pose>
+          <inertial><pose>0 0 0 1.5708 0 0</pose><mass>1.5</mass><inertia><ixx>0.0042</ixx><iyy>0.0042</iyy><izz>0.0075</izz></inertia></inertial>
+          <collision name="col"><pose>0 0 0 1.5708 0 0</pose><geometry><cylinder><radius>0.100</radius><length>0.060</length></cylinder></geometry><surface><friction><ode><mu>0.82</mu><mu2>0.82</mu2></ode></friction><contact><ode><kp>80000</kp><kd>400</kd><min_depth>0.002</min_depth></ode></contact></surface></collision>
+          <visual name="vis"><geometry><mesh><uri>../models/caterpillar_rover/meshes/cage_wheel.obj</uri></mesh></geometry><material><ambient>0.18 0.20 0.24 1</ambient><diffuse>0.26 0.28 0.32 1</diffuse><pbr><metal><metalness>0.8</metalness><roughness>0.35</roughness></metal></pbr></material></visual>
+        </link>
+        <joint name="front_right_wheel_joint" type="revolute">
+          <parent>base_link</parent><child>front_right_wheel</child>
+          <axis><xyz>0 1 0</xyz><limit><lower>-1e16</lower><upper>1e16</upper><effort>9.81</effort><velocity>11.50</velocity></limit><dynamics><damping>0.04</damping><friction>0.03</friction></dynamics></axis>
+        </joint>
+    
+        <link name="rear_left_wheel">
+          <pose>-0.200 0.285 0.100 0 0 0</pose>
+          <inertial><pose>0 0 0 1.5708 0 0</pose><mass>1.5</mass><inertia><ixx>0.0042</ixx><iyy>0.0042</iyy><izz>0.0075</izz></inertia></inertial>
+          <collision name="col"><pose>0 0 0 1.5708 0 0</pose><geometry><cylinder><radius>0.100</radius><length>0.060</length></cylinder></geometry><surface><friction><ode><mu>0.82</mu><mu2>0.82</mu2></ode></friction><contact><ode><kp>80000</kp><kd>400</kd><min_depth>0.002</min_depth></ode></contact></surface></collision>
+          <visual name="vis"><geometry><mesh><uri>../models/caterpillar_rover/meshes/cage_wheel.obj</uri></mesh></geometry><material><ambient>0.18 0.20 0.24 1</ambient><diffuse>0.26 0.28 0.32 1</diffuse><pbr><metal><metalness>0.8</metalness><roughness>0.35</roughness></metal></pbr></material></visual>
+        </link>
+        <joint name="rear_left_wheel_joint" type="revolute">
+          <parent>base_link</parent><child>rear_left_wheel</child>
+          <axis><xyz>0 1 0</xyz><limit><lower>-1e16</lower><upper>1e16</upper><effort>9.81</effort><velocity>11.50</velocity></limit><dynamics><damping>0.04</damping><friction>0.03</friction></dynamics></axis>
+        </joint>
+    
+        <link name="rear_right_wheel">
+          <pose>-0.200 -0.285 0.100 0 0 0</pose>
+          <inertial><pose>0 0 0 1.5708 0 0</pose><mass>1.5</mass><inertia><ixx>0.0042</ixx><iyy>0.0042</iyy><izz>0.0075</izz></inertia></inertial>
+          <collision name="col"><pose>0 0 0 1.5708 0 0</pose><geometry><cylinder><radius>0.100</radius><length>0.060</length></cylinder></geometry><surface><friction><ode><mu>0.82</mu><mu2>0.82</mu2></ode></friction><contact><ode><kp>80000</kp><kd>400</kd><min_depth>0.002</min_depth></ode></contact></surface></collision>
+          <visual name="vis"><geometry><mesh><uri>../models/caterpillar_rover/meshes/cage_wheel.obj</uri></mesh></geometry><material><ambient>0.18 0.20 0.24 1</ambient><diffuse>0.26 0.28 0.32 1</diffuse><pbr><metal><metalness>0.8</metalness><roughness>0.35</roughness></metal></pbr></material></visual>
+        </link>
+        <joint name="rear_right_wheel_joint" type="revolute">
+          <parent>base_link</parent><child>rear_right_wheel</child>
+          <axis><xyz>0 1 0</xyz><limit><lower>-1e16</lower><upper>1e16</upper><effort>9.81</effort><velocity>11.50</velocity></limit><dynamics><damping>0.04</damping><friction>0.03</friction></dynamics></axis>
+        </joint>
+    
+        <!-- 4WD Differential Drive (High-speed 1.15 m/s + High-accel 3.50 m/s^2), Joint States & True World Odometry -->
+        <plugin filename="libignition-gazebo-diff-drive-system.so" name="ignition::gazebo::systems::DiffDrive">
+          <left_joint>front_left_wheel_joint</left_joint>
+          <left_joint>rear_left_wheel_joint</left_joint>
+          <right_joint>front_right_wheel_joint</right_joint>
+          <right_joint>rear_right_wheel_joint</right_joint>
+          <wheel_separation>0.570</wheel_separation>
+          <wheel_radius>0.100</wheel_radius>
+          <max_linear_velocity>1.15</max_linear_velocity>
+          <min_linear_velocity>-1.15</min_linear_velocity>
+          <max_angular_velocity>2.20</max_angular_velocity>
+          <min_angular_velocity>-2.20</min_angular_velocity>
+          <max_linear_acceleration>3.50</max_linear_acceleration>
+          <max_angular_acceleration>8.00</max_angular_acceleration>
+          <odom_publish_frequency>30</odom_publish_frequency>
+          <topic>cmd_vel</topic>
+          <odom_topic>odom</odom_topic>
+          <tf_topic>tf</tf_topic>
+          <frame_id>odom</frame_id>
+          <child_frame_id>base_footprint</child_frame_id>
+        </plugin>
+    
+        <plugin filename="libignition-gazebo-joint-state-publisher-system.so" name="ignition::gazebo::systems::JointStatePublisher">
+          <topic>joint_states</topic>
+        </plugin>
+    
+        <plugin filename="libignition-gazebo-odometry-publisher-system.so" name="ignition::gazebo::systems::OdometryPublisher">
+          <odom_frame>world</odom_frame>
+          <robot_base_frame>base_footprint</robot_base_frame>
+          <odom_publish_frequency>50</odom_publish_frequency>
+          <odom_topic>ground_truth/odom</odom_topic>
+          <dimensions>3</dimensions>
+        </plugin>
+      </model>
+
+  </world>
+</sdf>

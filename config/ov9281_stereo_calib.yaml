@@ -1,0 +1,66 @@
+# Waveshare OV9281 1MP Global-Shutter Stereo Calibration Template
+# Run `stereo_calibration_tool.py` on your real rover hardware to populate
+# intrinsic distortion (D1, D2) and extrinsic stereo rectification (R, T, R1, R2, P1, P2, Q)
+# and set `is_calibrated: true`.
+# When `is_calibrated: false`, stereo_depth_calibrator uses pinhole CameraInfo (ideal for Gazebo).
+
+is_calibrated: false
+image_width: 1280
+image_height: 720
+baseline_m: 0.150
+rms_reprojection_error: 0.0
+
+camera_matrix_left:
+  rows: 3
+  cols: 3
+  data: [534.5, 0.0, 640.0, 0.0, 534.5, 360.0, 0.0, 0.0, 1.0]
+
+distortion_coefficients_left:
+  rows: 1
+  cols: 5
+  data: [0.0, 0.0, 0.0, 0.0, 0.0]
+
+camera_matrix_right:
+  rows: 3
+  cols: 3
+  data: [534.5, 0.0, 640.0, 0.0, 534.5, 360.0, 0.0, 0.0, 1.0]
+
+distortion_coefficients_right:
+  rows: 1
+  cols: 5
+  data: [0.0, 0.0, 0.0, 0.0, 0.0]
+
+R:
+  rows: 3
+  cols: 3
+  data: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+
+T:
+  rows: 3
+  cols: 1
+  data: [-0.150, 0.0, 0.0]
+
+R1:
+  rows: 3
+  cols: 3
+  data: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+
+R2:
+  rows: 3
+  cols: 3
+  data: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+
+P1:
+  rows: 3
+  cols: 4
+  data: [534.5, 0.0, 640.0, 0.0, 0.0, 534.5, 360.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+
+P2:
+  rows: 3
+  cols: 4
+  data: [534.5, 0.0, 640.0, -80.175, 0.0, 534.5, 360.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+
+Q:
+  rows: 4
+  cols: 4
+  data: [1.0, 0.0, 0.0, -640.0, 0.0, 1.0, 0.0, -360.0, 0.0, 0.0, 0.0, 534.5, 0.0, 0.0, 6.6666667, 0.0]

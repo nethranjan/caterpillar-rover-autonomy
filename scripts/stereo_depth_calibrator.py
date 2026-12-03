@@ -1,0 +1,466 @@
+#!/usr/bin/env python3
+"""
+Algorithm 1: Rectified WLS Stereo Vision & Dynamic RANSAC Ground-Plane Segmentation
+File: stereo_depth_calibrator.py
+
+Upgrades for Real-World Rover + Intel i5 Mini PC:
+  1. Zero-copy LUT Epipolar Rectification (`cv2.initUndistortRectifyMap`) loaded from
+     `config/ov9281_stereo_calib.yaml` (eliminates real-world OV9281 wide-angle distortion
+     and mounting misalignment; cleanly skips remap in ideal Gazebo sim).
+  2. Timestamp-Matched Ring-Buffer Synchronization (prevents frame drops and ghosting
+     during turns without blinding the rover when wz > 0.45 rad/s).
+  3. Photometric Gain Normalization + Optional CLAHE + Multi-Core SIMD StereoSGBM-3WAY
+     paired with Edge-Aware Weighted Least Squares Disparity Filtering (`ximgproc.WLSFilter`)
+     for Left-Right Consistency verification and per-pixel depth confidence.
+  4. Full IMU Roll + Pitch Compensation + 25-Iteration Vectorized RANSAC Ground Plane
+     Subtraction: outputs height relative to local sand plane (h_rel) and confidence
+     (`PointCloud2` x, y, z, intensity) while downsampling flat sand 6x to save i5 CPU.
+"""
+
+import math
+import os
+from collections import deque
+from typing import Optional, Tuple
+
+import cv2
+import numpy as np
+import rclpy
+import yaml
+from cv_bridge import CvBridge
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+try:
+    from rclpy._rclpy_pybind11 import RCLError
+except ImportError:
+    RCLError = RuntimeError
+from sensor_msgs.msg import CameraInfo, Image, Imu, PointCloud2, PointField
+from std_msgs.msg import Float32MultiArray, Header
+
+
+def _load_yaml_matrix(entry: dict) -> np.ndarray:
+    return np.array(entry["data"], dtype=np.float64).reshape(int(entry["rows"]), int(entry["cols"]))
+
+
+def fit_ground_plane_ransac(
+    pts: np.ndarray,
+    rng: np.random.Generator,
+    n_iters: int = 25,
+    inlier_thresh: float = 0.032,
+) -> Tuple[np.ndarray, float]:
+    """
+    Fast vectorized 3-point RANSAC ground plane fitter: n_x*x + n_y*y + n_z*z + d = 0.
+    Returns unit normal (n_x, n_y, n_z) pointing upward (n_z > 0) and offset d.
+    Falls back to nominal flat plane (0, 0, 1, 0) if insufficient ground points.
+    """
+    if pts.shape[0] < 40:
+        return np.array([0.0, 0.0, 1.0], dtype=np.float32), 0.0
+
+    # Candidate near-ground points (0.45 m .. 3.4 m ahead, within +/-0.14 m of nominal sand)
+    cand_mask = (pts[:, 0] > 0.45) & (pts[:, 0] < 3.40) & (np.abs(pts[:, 2]) < 0.14)
+    cand = pts[cand_mask]
+    if cand.shape[0] < 35:
+        return np.array([0.0, 0.0, 1.0], dtype=np.float32), 0.0
+
+    # Cap sample pool for deterministic < 0.4 ms runtime on Intel i5
+    if cand.shape[0] > 450:
+        step = cand.shape[0] // 450
+        cand = cand[::step]
+
+    m = cand.shape[0]
+    best_inliers = 0
+    best_normal = np.array([0.0, 0.0, 1.0], dtype=np.float32)
+    best_d = 0.0
+
+    idx_triples = rng.integers(0, m, size=(n_iters, 3))
+    for i0, i1, i2 in idx_triples:
+        if i0 == i1 or i1 == i2 or i0 == i2:
+            continue
+        p0, p1, p2 = cand[i0], cand[i1], cand[i2]
+        n = np.cross(p1 - p0, p2 - p0)
+        norm = float(np.linalg.norm(n))
+        if norm < 1e-4:
+            continue
+        n = n / norm
+        if n[2] < 0.0:
+            n = -n
+        # Reject steep vertical rock faces (> 18 deg slope cannot be sand ground)
+        if n[2] < 0.95:
+            continue
+        d = -float(np.dot(n, p0))
+        dist = np.abs(cand @ n + d)
+        inliers = int(np.count_nonzero(dist < inlier_thresh))
+        if inliers > best_inliers:
+            best_inliers = inliers
+            best_normal = n.astype(np.float32)
+            best_d = d
+
+    if best_inliers < max(25, int(0.35 * m)):
+        return np.array([0.0, 0.0, 1.0], dtype=np.float32), 0.0
+    return best_normal, best_d
+
+
+class StereoDepthCalibratorNode(Node):
+    """Rectified WLS stereo vision & ground-plane-subtracted 3D reconstruction node."""
+
+    def __init__(self) -> None:
+        super().__init__("stereo_depth_calibrator")
+
+        default_threads = min(4, max(2, (os.cpu_count() or 4) // 2))
+        self.declare_parameter("opencv_threads", default_threads)
+        self.declare_parameter("calibration_file", "")
+        self.declare_parameter("baseline_m", 0.150)
+        self.declare_parameter("cam_mount_x", 0.340)
+        self.declare_parameter("cam_mount_y_left", 0.075)
+        self.declare_parameter("cam_mount_z", 0.495)
+        self.declare_parameter("cam_pitch_rad", 0.22)
+        self.declare_parameter("min_depth_m", 0.32)
+        self.declare_parameter("max_depth_m", 4.50)
+        self.declare_parameter("process_width", 480)
+        self.declare_parameter("process_height", 270)
+        self.declare_parameter("roi_y_frac", 0.32)
+        self.declare_parameter("use_wls_filter", True)
+        self.declare_parameter("enable_clahe", True)
+        self.declare_parameter("max_sync_dt_s", 0.045)
+        self.declare_parameter("target_fps", 12.0)
+
+        cv2.setUseOptimized(True)
+        cv2.setNumThreads(int(self.get_parameter("opencv_threads").value))
+
+        self.calib_file = str(self.get_parameter("calibration_file").value)
+        self.baseline = float(self.get_parameter("baseline_m").value)
+        self.cam_x = float(self.get_parameter("cam_mount_x").value)
+        self.cam_y = float(self.get_parameter("cam_mount_y_left").value)
+        self.cam_z = float(self.get_parameter("cam_mount_z").value)
+        self.cam_pitch = float(self.get_parameter("cam_pitch_rad").value)
+        self.min_depth = float(self.get_parameter("min_depth_m").value)
+        self.max_depth = float(self.get_parameter("max_depth_m").value)
+        self.proc_w = int(self.get_parameter("process_width").value)
+        self.proc_h = int(self.get_parameter("process_height").value)
+        self.roi_y_frac = float(self.get_parameter("roi_y_frac").value)
+        self.use_wls = bool(self.get_parameter("use_wls_filter").value) and hasattr(cv2, "ximgproc")
+        self.enable_clahe = bool(self.get_parameter("enable_clahe").value)
+        self.max_sync_dt = float(self.get_parameter("max_sync_dt_s").value)
+        self.min_period_s = 1.0 / max(1.0, float(self.get_parameter("target_fps").value))
+
+        self.bridge = CvBridge()
+        self.rng = np.random.default_rng(7)
+        self.clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+
+        # Timestamped frame ring buffers for asynchronous USB/Gazebo pairing
+        self.left_buf: deque = deque(maxlen=6)
+        self.right_buf: deque = deque(maxlen=6)
+        self.last_proc_t: float = -1.0
+
+        self.rover_roll: float = 0.0
+        self.rover_pitch: float = 0.0
+        self.rover_wz: float = 0.0
+
+        self.fx: Optional[float] = None
+        self.fy: Optional[float] = None
+        self.cx: Optional[float] = None
+        self.cy: Optional[float] = None
+
+        # Rectification maps (populated if calibration YAML has is_calibrated: true)
+        self.is_calibrated = False
+        self.calib_size: Optional[Tuple[int, int]] = None
+        self.map1_l = self.map2_l = self.map1_r = self.map2_r = None
+        self._load_calibration_yaml()
+
+        # Cached pixel triangulation LUTs & Ground Plane temporal filter
+        self._lut_shape = None
+        self._u_lut: Optional[np.ndarray] = None
+        self._v_lut: Optional[np.ndarray] = None
+        self._plane_normal = np.array([0.0, 0.0, 1.0], dtype=np.float32)
+        self._plane_d = 0.0
+
+        # StereoSGBM-3WAY tuned for 480x270 (numDisparities=96 -> min range 0.31m, ~11ms w/ WLS on i5)
+        self.num_disparities = 96
+        block_size = 5
+        self.sgbm_left = cv2.StereoSGBM_create(
+            minDisparity=0,
+            numDisparities=self.num_disparities,
+            blockSize=block_size,
+            P1=8 * 1 * block_size * block_size,
+            P2=32 * 1 * block_size * block_size,
+            disp12MaxDiff=2,
+            uniquenessRatio=10,
+            speckleWindowSize=120,
+            speckleRange=2,
+            preFilterCap=31,
+            mode=cv2.STEREO_SGBM_MODE_SGBM_3WAY,
+        )
+        if self.use_wls:
+            self.sgbm_right = cv2.ximgproc.createRightMatcher(self.sgbm_left)
+            self.wls_filter = cv2.ximgproc.createDisparityWLSFilter(matcher_left=self.sgbm_left)
+            self.wls_filter.setLambda(6000.0)
+            self.wls_filter.setSigmaColor(1.2)
+        else:
+            self.sgbm_right = None
+            self.wls_filter = None
+
+        self.create_subscription(CameraInfo, "ov9281_left/camera_info", self._on_info, 10)
+        self.create_subscription(Image, "ov9281_left/image_raw", self._on_left, 5)
+        self.create_subscription(Image, "ov9281_right/image_raw", self._on_right, 5)
+        self.create_subscription(Imu, "imu", self._on_imu, 20)
+
+        self.cloud_pub = self.create_publisher(PointCloud2, "stereo/depth_points", 5)
+        self.depth_pub = self.create_publisher(Image, "stereo/depth_image", 5)
+        self.plane_pub = self.create_publisher(Float32MultiArray, "stereo/ground_plane", 5)
+
+        mode_str = "SGBM_3WAY+WLS" if self.use_wls else "SGBM_3WAY"
+        self.get_logger().info(
+            f"StereoDepthCalibrator initialized ({mode_str}, {self.proc_w}x{self.proc_h}, "
+            f"B={self.baseline*1000:.1f}mm, calib={self.is_calibrated})"
+        )
+
+    def _load_calibration_yaml(self) -> None:
+        if not self.calib_file or not os.path.exists(self.calib_file):
+            return
+        try:
+            with open(self.calib_file, "r") as f:
+                cfg = yaml.safe_load(f)
+            if not cfg or not cfg.get("is_calibrated", False):
+                return
+            w = int(cfg["image_width"])
+            h = int(cfg["image_height"])
+            K1 = _load_yaml_matrix(cfg["camera_matrix_left"])
+            D1 = _load_yaml_matrix(cfg["distortion_coefficients_left"])
+            K2 = _load_yaml_matrix(cfg["camera_matrix_right"])
+            D2 = _load_yaml_matrix(cfg["distortion_coefficients_right"])
+            R1 = _load_yaml_matrix(cfg["R1"])
+            R2 = _load_yaml_matrix(cfg["R2"])
+            P1 = _load_yaml_matrix(cfg["P1"])
+            P2 = _load_yaml_matrix(cfg["P2"])
+
+            self.map1_l, self.map2_l = cv2.initUndistortRectifyMap(K1, D1, R1, P1, (w, h), cv2.CV_16SC2)
+            self.map1_r, self.map2_r = cv2.initUndistortRectifyMap(K2, D2, R2, P2, (w, h), cv2.CV_16SC2)
+            self.fx = float(P1[0, 0])
+            self.fy = float(P1[1, 1])
+            self.cx = float(P1[0, 2])
+            self.cy = float(P1[1, 2])
+            self.baseline = float(cfg.get("baseline_m", self.baseline))
+            self.calib_size = (w, h)
+            self.is_calibrated = True
+            self.get_logger().info(
+                f"Loaded stereo rectification YAML ({w}x{h}, fx={self.fx:.1f}, B={self.baseline*1000:.1f}mm)"
+            )
+        except Exception as exc:
+            self.get_logger().warn(f"Failed loading stereo calibration YAML ({exc}); using pinhole fallback.")
+
+    def _on_info(self, msg: CameraInfo) -> None:
+        if self.fx is None and msg.k[0] > 1.0:
+            self.fx = float(msg.k[0])
+            self.fy = float(msg.k[4])
+            self.cx = float(msg.k[2])
+            self.cy = float(msg.k[5])
+            self.get_logger().info(
+                f"CameraInfo intrinsics: fx={self.fx:.1f}, fy={self.fy:.1f}, cx={self.cx:.1f}, cy={self.cy:.1f}"
+            )
+
+    @staticmethod
+    def _stamp_to_sec(stamp) -> float:
+        return float(stamp.sec) + 1e-9 * float(stamp.nanosec)
+
+    def _on_imu(self, msg: Imu) -> None:
+        q = msg.orientation
+        sinr_cosp = 2.0 * (q.w * q.x + q.y * q.z)
+        cosr_cosp = 1.0 - 2.0 * (q.x * q.x + q.y * q.y)
+        self.rover_roll = math.atan2(sinr_cosp, cosr_cosp)
+        sinp = max(-1.0, min(1.0, 2.0 * (q.w * q.y - q.z * q.x)))
+        self.rover_pitch = math.asin(sinp)
+        self.rover_wz = float(msg.angular_velocity.z)
+
+    def _on_left(self, msg: Image) -> None:
+        img = self.bridge.imgmsg_to_cv2(msg, desired_encoding="mono8")
+        self.left_buf.append((self._stamp_to_sec(msg.header.stamp), msg.header.stamp, img))
+        self._try_process_pair()
+
+    def _on_right(self, msg: Image) -> None:
+        img = self.bridge.imgmsg_to_cv2(msg, desired_encoding="mono8")
+        self.right_buf.append((self._stamp_to_sec(msg.header.stamp), msg.header.stamp, img))
+        self._try_process_pair()
+
+    def _try_process_pair(self) -> None:
+        if not self.left_buf or not self.right_buf:
+            return
+
+        # Match newest left frame with closest right frame within max_sync_dt
+        t_l, stamp_l, img_l = self.left_buf[-1]
+        if self.last_proc_t > 0.0 and (t_l - self.last_proc_t) < self.min_period_s:
+            return
+
+        best_r = min(self.right_buf, key=lambda item: abs(item[0] - t_l))
+        if abs(best_r[0] - t_l) > self.max_sync_dt:
+            return
+        self.last_proc_t = t_l
+        img_r = best_r[2]
+
+        h_full, w_full = img_l.shape[:2]
+        if self.is_calibrated and self.calib_size == (w_full, h_full):
+            img_l = cv2.remap(img_l, self.map1_l, self.map2_l, cv2.INTER_LINEAR)
+            img_r = cv2.remap(img_r, self.map1_r, self.map2_r, cv2.INTER_LINEAR)
+
+        w, h = self.proc_w, self.proc_h
+        left_s = cv2.resize(img_l, (w, h), interpolation=cv2.INTER_AREA)
+        right_s = cv2.resize(img_r, (w, h), interpolation=cv2.INTER_AREA)
+
+        # Photometric gain matching + optional CLAHE for low-texture / backlit sand
+        mean_l = float(np.mean(left_s))
+        mean_r = max(1.0, float(np.mean(right_s)))
+        if abs(mean_l - mean_r) > 4.0:
+            gain = np.clip(mean_l / mean_r, 0.75, 1.35)
+            right_s = np.clip(right_s.astype(np.float32) * gain, 0, 255).astype(np.uint8)
+        if self.enable_clahe:
+            left_s = self.clahe.apply(left_s)
+            right_s = self.clahe.apply(right_s)
+
+        sx = float(w) / float(w_full)
+        sy = float(h) / float(h_full)
+        fx_full = self.fx if self.fx is not None else (w_full / (2.0 * math.tan(1.75 / 2.0)))
+        fy_full = self.fy if self.fy is not None else fx_full
+        cx_full = self.cx if self.cx is not None else (w_full * 0.5)
+        cy_full = self.cy if self.cy is not None else (h_full * 0.5)
+        fx, fy, cx, cy = fx_full * sx, fy_full * sy, cx_full * sx, cy_full * sy
+
+        y0 = max(0, min(h - 16, int(round(h * self.roi_y_frac))))
+        left_roi = left_s[y0:h, :]
+        right_roi = right_s[y0:h, :]
+
+        disp_l = self.sgbm_left.compute(left_roi, right_roi)
+        if self.use_wls and self.sgbm_right is not None and self.wls_filter is not None:
+            disp_r = self.sgbm_right.compute(right_roi, left_roi)
+            disp_filt = self.wls_filter.filter(disp_l, left_roi, None, disp_r)
+            conf_map = self.wls_filter.getConfidenceMap()  # float32 0..255
+            disp_f = disp_filt.astype(np.float32) / 16.0
+        else:
+            disp_f = disp_l.astype(np.float32) / 16.0
+            conf_map = np.where(disp_f > 1.5, 220.0, 0.0).astype(np.float32)
+
+        # Tighten max scan range during fast angular turns to prevent motion-skew noise
+        eff_max_depth = min(self.max_depth, 2.8) if abs(self.rover_wz) > 0.65 else self.max_depth
+        valid = (disp_f > 1.2) & (conf_map >= 65.0)
+        depth_roi = np.zeros_like(disp_f, dtype=np.float32)
+        depth_roi[valid] = (fx * self.baseline) / disp_f[valid]
+        in_range = valid & (depth_roi >= self.min_depth) & (depth_roi <= eff_max_depth)
+
+        # Publish full-ROI uint16 millimeter depth image for VO & RViz inspection
+        depth_mm = np.zeros((h, w), dtype=np.uint16)
+        depth_mm[y0:h, :][in_range] = np.clip(depth_roi[in_range] * 1000.0, 0, 65535).astype(np.uint16)
+        depth_msg = self.bridge.cv2_to_imgmsg(depth_mm, encoding="16UC1")
+        depth_msg.header.stamp = stamp_l
+        depth_msg.header.frame_id = "stereo_left_link"
+        self.depth_pub.publish(depth_msg)
+
+        # Subsample ROI by stride=2 using cached pixel ray LUTs
+        stride = 2
+        if self._lut_shape != (h, w, y0):
+            us_1d = np.arange(0, w, stride, dtype=np.float32)
+            vs_1d = np.arange(y0, h, stride, dtype=np.float32)
+            ug, vg = np.meshgrid(us_1d, vs_1d)
+            self._u_lut = (ug - cx) / fx
+            self._v_lut = (vg - cy) / fy
+            self._lut_shape = (h, w, y0)
+
+        mask_sub = in_range[::stride, ::stride]
+        if not np.any(mask_sub):
+            return
+        z_cam = depth_roi[::stride, ::stride][mask_sub]
+        conf_sub = (conf_map[::stride, ::stride][mask_sub] / 255.0).astype(np.float32)
+        x_opt = self._u_lut[mask_sub] * z_cam
+        y_opt = self._v_lut[mask_sub] * z_cam
+
+        x_link = z_cam
+        y_link = -x_opt
+        z_link = -y_opt
+
+        # Rotate camera -> horizon-leveled base_footprint using IMU roll + pitch
+        eff_pitch = self.cam_pitch + self.rover_pitch
+        cp, sp = math.cos(eff_pitch), math.sin(eff_pitch)
+        cr, sr = math.cos(self.rover_roll), math.sin(self.rover_roll)
+
+        # Roll around X, then pitch around Y
+        y_r = cr * y_link - sr * z_link
+        z_r = sr * y_link + cr * z_link
+        x_base = self.cam_x + cp * x_link + sp * z_r
+        y_base = self.cam_y + y_r
+        z_base = self.cam_z - sp * x_link + cp * z_r
+
+        # Reject points on the rover's own front conveyor/chassis (x_base <= 0.60 m) or out-of-height bounds
+        keep = (x_base > 0.60) & (z_base > -0.22) & (z_base < 0.55)
+        if not np.any(keep):
+            return
+        pts_xyz = np.stack([x_base[keep], y_base[keep], z_base[keep]], axis=-1).astype(np.float32)
+        pts_conf = conf_sub[keep]
+
+        # Dynamic RANSAC ground plane subtraction + temporal EMA smoothing
+        n_est, d_est = fit_ground_plane_ransac(pts_xyz, self.rng, n_iters=25, inlier_thresh=0.032)
+        self._plane_normal = 0.35 * n_est + 0.65 * self._plane_normal
+        self._plane_normal /= max(1e-6, float(np.linalg.norm(self._plane_normal)))
+        self._plane_d = 0.35 * d_est + 0.65 * self._plane_d
+
+        h_rel = pts_xyz @ self._plane_normal + self._plane_d
+
+        # Keep all obstacles (>+6.5cm) & craters (<-5.0cm), plus 1-in-6 ground points for log-odds clearing
+        is_non_ground = (h_rel > 0.065) | (h_rel < -0.050)
+        ground_idx = np.flatnonzero(~is_non_ground)[::6]
+        obs_idx = np.flatnonzero(is_non_ground)
+        sel_idx = np.concatenate([obs_idx, ground_idx])
+        if sel_idx.size == 0:
+            return
+
+        out_xyzi = np.column_stack([
+            pts_xyz[sel_idx, 0],
+            pts_xyz[sel_idx, 1],
+            h_rel[sel_idx],
+            pts_conf[sel_idx],
+        ]).astype(np.float32)
+
+        header = Header()
+        header.stamp = stamp_l
+        header.frame_id = "base_footprint"
+        self.cloud_pub.publish(self._pack_xyzi_cloud(header, out_xyzi))
+
+        plane_msg = Float32MultiArray()
+        plane_msg.data = [
+            float(self._plane_normal[0]),
+            float(self._plane_normal[1]),
+            float(self._plane_normal[2]),
+            float(self._plane_d),
+        ]
+        self.plane_pub.publish(plane_msg)
+
+    @staticmethod
+    def _pack_xyzi_cloud(header: Header, pts: np.ndarray) -> PointCloud2:
+        msg = PointCloud2()
+        msg.header = header
+        msg.height = 1
+        msg.width = int(pts.shape[0])
+        msg.fields = [
+            PointField(name="x", offset=0, datatype=PointField.FLOAT32, count=1),
+            PointField(name="y", offset=4, datatype=PointField.FLOAT32, count=1),
+            PointField(name="z", offset=8, datatype=PointField.FLOAT32, count=1),
+            PointField(name="intensity", offset=12, datatype=PointField.FLOAT32, count=1),
+        ]
+        msg.is_bigendian = False
+        msg.point_step = 16
+        msg.row_step = 16 * msg.width
+        msg.is_dense = True
+        msg.data = np.ascontiguousarray(pts, dtype=np.float32).tobytes()
+        return msg
+
+
+def main(args=None) -> None:
+    rclpy.init(args=args)
+    node = StereoDepthCalibratorNode()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException, RCLError):
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    main()

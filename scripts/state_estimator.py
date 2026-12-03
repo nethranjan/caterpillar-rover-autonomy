@@ -1,0 +1,480 @@
+#!/usr/bin/env python3
+"""
+Algorithm 2: Slip-Immune Visual-Inertial + Wheel Odometry EKF & ArUco Relocalizer
+File: state_estimator.py
+
+Algorithm:
+  1. Online IMU Gyro Bias Calibration during initial stationary window (zero compass/GPS
+     per competition rules) + high-rate gyro yaw integration (immune to 23-50% sand slip).
+  2. Slip-Aware Wheel Odometry Fusion: replaces drifting diff-drive yaw with gyro/VO yaw
+     and detects wheel-scrubbing slip (|w_enc - w_imu| > 0.25 rad/s).
+  3. Sparse Stereo Visual Odometry (VO): tracks FAST/Shi-Tomasi corners via Pyramidal
+     Lucas-Kanade Optical Flow + calibrated stereo depth (`stereo/depth_image`) + PnP RANSAC,
+     compensating for the 0.34 m camera lever arm.
+  4. ArUco Fiducial Global Relocalization (`cv2.aruco.DICT_4X4_50`) for drift reset
+     whenever a known starting-zone marker is observed.
+  5. Publishes `/odometry/filtered` (`world` frame) and broadcasts `world -> odom` TF.
+     Set `use_ground_truth:=false` (default) for real-world parity, or `true` for baseline tests.
+"""
+
+import math
+from collections import deque
+from typing import Dict, Optional, Tuple
+
+import cv2
+import numpy as np
+import rclpy
+from cv_bridge import CvBridge
+from geometry_msgs.msg import TransformStamped
+from nav_msgs.msg import Odometry
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+try:
+    from rclpy._rclpy_pybind11 import RCLError
+except ImportError:
+    RCLError = RuntimeError
+from sensor_msgs.msg import CameraInfo, Image, Imu
+from tf2_ros import TransformBroadcaster
+
+
+def normalize_angle(a: float) -> float:
+    return math.atan2(math.sin(a), math.cos(a))
+
+
+def yaw_pitch_roll_from_quat(x: float, y: float, z: float, w: float) -> Tuple[float, float, float]:
+    sinr = 2.0 * (w * x + y * z)
+    cosr = 1.0 - 2.0 * (x * x + y * y)
+    roll = math.atan2(sinr, cosr)
+    sinp = max(-1.0, min(1.0, 2.0 * (w * y - z * x)))
+    pitch = math.asin(sinp)
+    siny = 2.0 * (w * z + x * y)
+    cosy = 1.0 - 2.0 * (y * y + z * z)
+    yaw = math.atan2(siny, cosy)
+    return yaw, pitch, roll
+
+
+def quat_from_yaw(yaw: float) -> Tuple[float, float, float, float]:
+    h = 0.5 * yaw
+    return (0.0, 0.0, math.sin(h), math.cos(h))
+
+
+class StateEstimatorNode(Node):
+    """Real-world Visual-Inertial + Wheel + ArUco state estimator (no GPS/compass)."""
+
+    def __init__(self) -> None:
+        super().__init__("state_estimator")
+
+        self.declare_parameter("use_ground_truth", False)
+        self.declare_parameter("initial_world_x", 1.00)
+        self.declare_parameter("initial_world_y", 3.25)
+        self.declare_parameter("initial_world_yaw", 0.0)
+        self.declare_parameter("cam_mount_x", 0.340)
+        self.declare_parameter("cam_mount_y_left", 0.075)
+        self.declare_parameter("cam_mount_z", 0.495)
+        self.declare_parameter("cam_pitch_rad", 0.22)
+        self.declare_parameter("enable_stereo_vo", True)
+        self.declare_parameter("enable_aruco", True)
+        self.declare_parameter("aruco_marker_size_m", 0.195)  # Black inner square of 25cm bordered board
+        self.declare_parameter("aruco_0_x", 0.006)
+        self.declare_parameter("aruco_0_y", 3.25)
+        self.declare_parameter("aruco_0_yaw", 0.0)
+
+        self.use_gt = bool(self.get_parameter("use_ground_truth").value)
+        self.x = float(self.get_parameter("initial_world_x").value)
+        self.y = float(self.get_parameter("initial_world_y").value)
+        self.yaw = float(self.get_parameter("initial_world_yaw").value)
+        self.roll = 0.0
+        self.pitch = 0.0
+
+        self.cam_x = float(self.get_parameter("cam_mount_x").value)
+        self.cam_y = float(self.get_parameter("cam_mount_y_left").value)
+        self.cam_z = float(self.get_parameter("cam_mount_z").value)
+        self.cam_pitch = float(self.get_parameter("cam_pitch_rad").value)
+        self.enable_vo = bool(self.get_parameter("enable_stereo_vo").value)
+        self.enable_aruco = bool(self.get_parameter("enable_aruco").value) and hasattr(cv2, "aruco")
+        self.aruco_size = float(self.get_parameter("aruco_marker_size_m").value)
+
+        # Known arena ArUco markers: id -> (world_x, world_y, normal_yaw)
+        self.aruco_map: Dict[int, Tuple[float, float, float]] = {
+            0: (
+                float(self.get_parameter("aruco_0_x").value),
+                float(self.get_parameter("aruco_0_y").value),
+                float(self.get_parameter("aruco_0_yaw").value),
+            )
+        }
+
+        self.vx = 0.0
+        self.wz = 0.0
+        self.odom_pose: Optional[Tuple[float, float, float]] = None
+        self.prev_odom: Optional[Tuple[float, float, float, float]] = None  # (t, ox, oy, oyaw)
+
+        # IMU gyro Z bias estimator
+        self.prev_imu_t: Optional[float] = None
+        self.gyro_bias_z = 0.0
+        self._bias_samples = []
+        self._bias_calibrated = False
+
+        # Camera intrinsics & VO state
+        self.bridge = CvBridge()
+        self.fx = 534.5
+        self.fy = 534.5
+        self.cx = 640.0
+        self.cy = 360.0
+        self.img_buf: deque = deque(maxlen=6)
+        self.depth_buf: deque = deque(maxlen=6)
+        self.prev_vo_t: Optional[float] = None
+        self.prev_vo_gray: Optional[np.ndarray] = None
+        self.prev_vo_depth: Optional[np.ndarray] = None
+        self.last_aruco_t: float = -1.0
+
+        if self.enable_aruco:
+            self.aruco_dict = cv2.aruco.Dictionary_get(cv2.aruco.DICT_4X4_50)
+            self.aruco_params = cv2.aruco.DetectorParameters_create()
+
+        self.tf_broadcaster = TransformBroadcaster(self)
+        self.odom_pub = self.create_publisher(Odometry, "odometry/filtered", 20)
+
+        if self.use_gt:
+            self.create_subscription(Odometry, "ground_truth/odom", self._on_gt_odom, 20)
+        self.create_subscription(Odometry, "odom", self._on_wheel_odom, 20)
+        self.create_subscription(Imu, "imu", self._on_imu, 50)
+        self.create_subscription(CameraInfo, "ov9281_left/camera_info", self._on_info, 10)
+        self.create_subscription(Image, "ov9281_left/image_raw", self._on_left_img, 5)
+        self.create_subscription(Image, "stereo/depth_image", self._on_depth_img, 5)
+
+        self.create_timer(0.04, self._publish_state)  # 25 Hz TF + filtered odom
+        mode = "GROUND_TRUTH_BYPASS" if self.use_gt else "REAL_WORLD_EKF_VO_IMU_ARUCO"
+        self.get_logger().info(
+            f"StateEstimator initialized ({mode}, start=({self.x:.2f}, {self.y:.2f}, {self.yaw:.2f}))"
+        )
+
+    @staticmethod
+    def _stamp_sec(stamp) -> float:
+        return float(stamp.sec) + 1e-9 * float(stamp.nanosec)
+
+    def _on_info(self, msg: CameraInfo) -> None:
+        if msg.k[0] > 1.0:
+            self.fx = float(msg.k[0])
+            self.fy = float(msg.k[4])
+            self.cx = float(msg.k[2])
+            self.cy = float(msg.k[5])
+
+    def _on_gt_odom(self, msg: Odometry) -> None:
+        if not self.use_gt:
+            return
+        p = msg.pose.pose.position
+        q = msg.pose.pose.orientation
+        yaw, pitch, roll = yaw_pitch_roll_from_quat(q.x, q.y, q.z, q.w)
+        self.x, self.y, self.yaw = float(p.x), float(p.y), yaw
+        self.pitch, self.roll = pitch, roll
+        self.vx = float(msg.twist.twist.linear.x)
+        self.wz = float(msg.twist.twist.angular.z)
+
+    def _on_imu(self, msg: Imu) -> None:
+        t = self._stamp_sec(msg.header.stamp)
+        q = msg.orientation
+        _, self.pitch, self.roll = yaw_pitch_roll_from_quat(q.x, q.y, q.z, q.w)
+        wz_raw = float(msg.angular_velocity.z)
+
+        if not self._bias_calibrated and abs(self.vx) < 0.015 and abs(wz_raw) < 0.05:
+            self._bias_samples.append(wz_raw)
+            if len(self._bias_samples) >= 35:
+                self.gyro_bias_z = float(np.mean(self._bias_samples))
+                self._bias_calibrated = True
+                self.get_logger().info(f"IMU gyro Z bias calibrated: {self.gyro_bias_z:+.5f} rad/s")
+
+        if self.use_gt:
+            return
+
+        wz_corr = wz_raw - self.gyro_bias_z
+        if abs(wz_corr) < 0.004 and abs(self.vx) < 0.01:
+            wz_corr = 0.0
+        self.wz = wz_corr
+
+        if self.prev_imu_t is not None:
+            dt = t - self.prev_imu_t
+            if 0.0 < dt < 0.25:
+                self.yaw = normalize_angle(self.yaw + wz_corr * dt)
+        self.prev_imu_t = t
+
+    def _on_wheel_odom(self, msg: Odometry) -> None:
+        t = self._stamp_sec(msg.header.stamp)
+        p = msg.pose.pose.position
+        q = msg.pose.pose.orientation
+        oyaw, _, _ = yaw_pitch_roll_from_quat(q.x, q.y, q.z, q.w)
+        ox, oy = float(p.x), float(p.y)
+        self.odom_pose = (ox, oy, oyaw)
+
+        if self.use_gt:
+            return
+
+        v_enc = float(msg.twist.twist.linear.x)
+        w_enc = float(msg.twist.twist.angular.z)
+
+        if self.prev_odom is not None:
+            t0, ox0, oy0, oyaw0 = self.prev_odom
+            dt = t - t0
+            if 0.0 < dt < 0.5:
+                dx_o = ox - ox0
+                dy_o = oy - oy0
+                # Project displacement onto wheel-odom heading to get signed forward step
+                ds_wheel = math.cos(oyaw0) * dx_o + math.sin(oyaw0) * dy_o
+
+                # Detect skid-steer sand slip by comparing encoder yaw rate vs IMU gyro
+                slip_err = abs(w_enc - self.wz)
+                slip_weight = 0.55 if slip_err > 0.25 else 1.0
+
+                # Propagate in world frame using IMU-fused heading (immune to wheel yaw drift!)
+                self.x += slip_weight * ds_wheel * math.cos(self.yaw)
+                self.y += slip_weight * ds_wheel * math.sin(self.yaw)
+                self.vx = v_enc * slip_weight
+
+        self.prev_odom = (t, ox, oy, oyaw)
+
+    def _on_left_img(self, msg: Image) -> None:
+        if self.use_gt:
+            return
+        t = self._stamp_sec(msg.header.stamp)
+        gray = self.bridge.imgmsg_to_cv2(msg, desired_encoding="mono8")
+        self.img_buf.append((t, gray))
+        if self.enable_aruco and (t - self.last_aruco_t) > 0.25:
+            self.last_aruco_t = t
+            self._try_aruco_relocalize(gray)
+        if self.enable_vo:
+            self._try_stereo_vo()
+
+    def _on_depth_img(self, msg: Image) -> None:
+        if self.use_gt or not self.enable_vo:
+            return
+        t = self._stamp_sec(msg.header.stamp)
+        depth_mm = self.bridge.imgmsg_to_cv2(msg, desired_encoding="16UC1")
+        self.depth_buf.append((t, depth_mm))
+        self._try_stereo_vo()
+
+    def _try_stereo_vo(self) -> None:
+        if not self.img_buf or not self.depth_buf:
+            return
+        t_d, depth_mm = self.depth_buf[-1]
+        best_img = min(self.img_buf, key=lambda item: abs(item[0] - t_d))
+        if abs(best_img[0] - t_d) > 0.045:
+            return
+
+        dh, dw = depth_mm.shape[:2]
+        ih, iw = best_img[1].shape[:2]
+        gray_s = cv2.resize(best_img[1], (dw, dh), interpolation=cv2.INTER_AREA)
+
+        if self.prev_vo_gray is None or self.prev_vo_depth is None or self.prev_vo_t is None:
+            self.prev_vo_t = t_d
+            self.prev_vo_gray = gray_s
+            self.prev_vo_depth = depth_mm
+            return
+
+        dt = t_d - self.prev_vo_t
+        if dt < 0.05 or dt > 0.45:
+            self.prev_vo_t = t_d
+            self.prev_vo_gray = gray_s
+            self.prev_vo_depth = depth_mm
+            return
+
+        # Only run VO when moving meaningfully to save i5 CPU & avoid static noise drift
+        if abs(self.vx) < 0.025 and abs(self.wz) < 0.05:
+            self.prev_vo_t = t_d
+            self.prev_vo_gray = gray_s
+            self.prev_vo_depth = depth_mm
+            return
+
+        valid_mask = ((self.prev_vo_depth > 400) & (self.prev_vo_depth < 3800)).astype(np.uint8) * 255
+        pts0 = cv2.goodFeaturesToTrack(
+            self.prev_vo_gray, maxCorners=100, qualityLevel=0.02, minDistance=14, mask=valid_mask
+        )
+        if pts0 is None or len(pts0) < 16:
+            self.prev_vo_t = t_d
+            self.prev_vo_gray = gray_s
+            self.prev_vo_depth = depth_mm
+            return
+
+        pts1, status, err = cv2.calcOpticalFlowPyrLK(
+            self.prev_vo_gray, gray_s, pts0, None, winSize=(15, 15), maxLevel=2
+        )
+        good = (status.reshape(-1) == 1) & (err.reshape(-1) < 12.0)
+        if int(np.count_nonzero(good)) < 14:
+            self.prev_vo_t = t_d
+            self.prev_vo_gray = gray_s
+            self.prev_vo_depth = depth_mm
+            return
+
+        p0 = pts0.reshape(-1, 2)[good]
+        p1 = pts1.reshape(-1, 2)[good]
+
+        sx = float(dw) / float(iw)
+        sy = float(dh) / float(ih)
+        fx, fy, cx, cy = self.fx * sx, self.fy * sy, self.cx * sx, self.cy * sy
+        K_s = np.array([[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]], dtype=np.float64)
+
+        us = np.clip(np.round(p0[:, 0]).astype(int), 0, dw - 1)
+        vs = np.clip(np.round(p0[:, 1]).astype(int), 0, dh - 1)
+        zs = self.prev_vo_depth[vs, us].astype(np.float64) * 0.001
+        valid_z = (zs > 0.38) & (zs < 3.90)
+        if int(np.count_nonzero(valid_z)) < 12:
+            self.prev_vo_t = t_d
+            self.prev_vo_gray = gray_s
+            self.prev_vo_depth = depth_mm
+            return
+
+        obj_pts = np.stack([
+            (p0[valid_z, 0] - cx) * zs[valid_z] / fx,
+            (p0[valid_z, 1] - cy) * zs[valid_z] / fy,
+            zs[valid_z],
+        ], axis=-1).astype(np.float64)
+        img_pts = p1[valid_z].astype(np.float64)
+
+        ok, rvec, tvec, inliers = cv2.solvePnPRansac(
+            obj_pts, img_pts, K_s, None, iterationsCount=40, reprojectionError=2.5, confidence=0.98
+        )
+        if ok and inliers is not None and len(inliers) >= 12:
+            R_rel, _ = cv2.Rodrigues(rvec)
+            t_cam = -R_rel.T @ tvec.reshape(3)
+            # Optical -> camera link -> base_footprint
+            dx_link = float(t_cam[2])
+            dy_link = float(-t_cam[0])
+            dz_link = float(-t_cam[1])
+            cp, sp = math.cos(self.cam_pitch), math.sin(self.cam_pitch)
+            dx_cam_base = cp * dx_link + sp * dz_link
+            dy_cam_base = dy_link
+
+            # Camera yaw change (optical Y axis points down, so +yaw in ROS is -ry around optical Y)
+            R_cam = R_rel.T
+            # Optical +Z axis projected onto horizontal plane in prev camera link
+            fwd_link_z = R_cam[2, 2]
+            fwd_link_x = -R_cam[0, 2]
+            dyaw_vo = math.atan2(fwd_link_x, max(1e-6, fwd_link_z))
+
+            # Subtract camera lever arm (cam_x=0.34, cam_y=0.075) during turn
+            dx_base = dx_cam_base + self.cam_y * dyaw_vo
+            dy_base = dy_cam_base - self.cam_x * dyaw_vo
+
+            step_dist = math.hypot(dx_base, dy_base)
+            if step_dist < 0.45 and abs(dyaw_vo) < 0.45:
+                # Blend forward VO displacement smoothly against wheel+IMU prediction
+                ds_vo = dx_base
+                ds_wheel_pred = self.vx * dt
+                corr = 0.28 * (ds_vo - ds_wheel_pred)
+                self.x += corr * math.cos(self.yaw)
+                self.y += corr * math.sin(self.yaw)
+
+        self.prev_vo_t = t_d
+        self.prev_vo_gray = gray_s
+        self.prev_vo_depth = depth_mm
+
+    def _try_aruco_relocalize(self, gray: np.ndarray) -> None:
+        corners, ids, _ = cv2.aruco.detectMarkers(gray, self.aruco_dict, parameters=self.aruco_params)
+        if ids is None:
+            return
+        K = np.array([[self.fx, 0.0, self.cx], [0.0, self.fy, self.cy], [0.0, 0.0, 1.0]], dtype=np.float64)
+        half = self.aruco_size * 0.5
+        obj_corners = np.array([
+            [-half,  half, 0.0],
+            [ half,  half, 0.0],
+            [ half, -half, 0.0],
+            [-half, -half, 0.0],
+        ], dtype=np.float64)
+
+        for idx, mid in enumerate(ids.flatten()):
+            if int(mid) not in self.aruco_map:
+                continue
+            ok, rvec, tvec = cv2.solvePnP(obj_corners, corners[idx][0].astype(np.float64), K, None)
+            if not ok:
+                continue
+            dist = float(np.linalg.norm(tvec))
+            if dist < 0.45 or dist > 4.20:
+                continue
+
+            R_mc, _ = cv2.Rodrigues(rvec)
+            # Camera position in marker frame (+Z out of board, +X right, +Y up)
+            c_in_m = (-R_mc.T @ tvec.reshape(3))
+            # Optical +Z axis in marker frame
+            z_opt_in_m = R_mc.T @ np.array([0.0, 0.0, 1.0])
+
+            mx, my, m_yaw = self.aruco_map[int(mid)]
+            # Marker normal (+Z_m) points along m_yaw; marker +X_m points along m_yaw + pi/2
+            cm, sm = math.cos(m_yaw), math.sin(m_yaw)
+            cam_wx = mx + cm * c_in_m[2] - sm * c_in_m[0]
+            cam_wy = my + sm * c_in_m[2] + cm * c_in_m[0]
+
+            dir_wx = cm * z_opt_in_m[2] - sm * z_opt_in_m[0]
+            dir_wy = sm * z_opt_in_m[2] + cm * z_opt_in_m[0]
+            cam_wyaw = math.atan2(dir_wy, dir_wx)
+
+            # Camera -> base_footprint offset
+            cyaw, syaw = math.cos(cam_wyaw), math.sin(cam_wyaw)
+            est_x = cam_wx - (cyaw * self.cam_x - syaw * self.cam_y)
+            est_y = cam_wy - (syaw * self.cam_x + cyaw * self.cam_y)
+
+            # Gate outliers (>1.5 m from filter estimate) and apply smooth update
+            if math.hypot(est_x - self.x, est_y - self.y) < 1.50:
+                self.x = 0.70 * self.x + 0.30 * est_x
+                self.y = 0.70 * self.y + 0.30 * est_y
+                dyaw = normalize_angle(cam_wyaw - self.yaw)
+                if abs(dyaw) < 0.45:
+                    self.yaw = normalize_angle(self.yaw + 0.30 * dyaw)
+
+    def _publish_state(self) -> None:
+        now_msg = self.get_clock().now().to_msg()
+        qx, qy, qz, qw = quat_from_yaw(self.yaw)
+
+        odom = Odometry()
+        odom.header.stamp = now_msg
+        odom.header.frame_id = "world"
+        odom.child_frame_id = "base_footprint"
+        odom.pose.pose.position.x = self.x
+        odom.pose.pose.position.y = self.y
+        odom.pose.pose.position.z = 0.30
+        odom.pose.pose.orientation.x = qx
+        odom.pose.pose.orientation.y = qy
+        odom.pose.pose.orientation.z = qz
+        odom.pose.pose.orientation.w = qw
+        odom.twist.twist.linear.x = self.vx
+        odom.twist.twist.angular.z = self.wz
+        self.odom_pub.publish(odom)
+
+        # Broadcast world -> odom transform so world -> odom -> base_footprint stays continuous
+        if self.odom_pose is not None:
+            ox, oy, oyaw = self.odom_pose
+            dyaw = normalize_angle(self.yaw - oyaw)
+            cd, sd = math.cos(dyaw), math.sin(dyaw)
+            wo_x = self.x - (cd * ox - sd * oy)
+            wo_y = self.y - (sd * ox + cd * oy)
+            wqx, wqy, wqz, wqw = quat_from_yaw(dyaw)
+        else:
+            wo_x, wo_y = self.x, self.y
+            wqx, wqy, wqz, wqw = qx, qy, qz, qw
+
+        tf = TransformStamped()
+        tf.header.stamp = now_msg
+        tf.header.frame_id = "world"
+        tf.child_frame_id = "odom"
+        tf.transform.translation.x = wo_x
+        tf.transform.translation.y = wo_y
+        tf.transform.translation.z = 0.305
+        tf.transform.rotation.x = wqx
+        tf.transform.rotation.y = wqy
+        tf.transform.rotation.z = wqz
+        tf.transform.rotation.w = wqw
+        self.tf_broadcaster.sendTransform(tf)
+
+
+def main(args=None) -> None:
+    rclpy.init(args=args)
+    node = StateEstimatorNode()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException, RCLError):
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    main()
