@@ -4,7 +4,7 @@ project(rover_sim)
 find_package(ament_cmake REQUIRED)
 
 install(
-  DIRECTORY config launch models plugins urdf worlds docs
+  DIRECTORY config firmware launch models plugins test urdf worlds docs
   DESTINATION share/${PROJECT_NAME}
 )
 
@@ -16,9 +16,17 @@ install(
     scripts/obstacle_gap_mapper.py
     scripts/gap_confidence_evaluator.py
     scripts/theta_star_adaptive_dwa_planner.py
+    scripts/route_memory_manager.py
+    scripts/route_validator.py
+    scripts/route_replay_controller.py
     scripts/mission_state_machine.py
     scripts/ov9281_stereo_driver.py
     scripts/arduino_hardware_bridge.py
+    scripts/encoder_odometry_node.py
+    scripts/skid_steer_controller.py
+    scripts/return_to_start_planner.py
+    scripts/waypoint_executor_node.py
+    scripts/encoder_hardware_tests.py
     scripts/start_autonomous_sim.py
     scripts/autonomous_sim.py
     scripts/generate_arena_meshes.py

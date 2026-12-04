@@ -7,11 +7,92 @@ Works immediately with /opt/ros/humble even before running `colcon build`.
 """
 
 import argparse
+import ctypes
 import os
 import signal
 import subprocess
 import sys
 import time
+
+
+def _set_pdeathsig() -> None:
+    """Ask the Linux kernel to send SIGTERM if the parent launcher dies unexpectedly."""
+    try:
+        libc = ctypes.CDLL("libc.so.6")
+        libc.prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG = 1
+    except Exception:
+        pass
+
+
+def _load_ros_humble_env(env: dict) -> None:
+    """If ROS 2 Humble is not yet sourced in env, import its environment variables automatically."""
+    if env.get("ROS_DISTRO"):
+        return
+    setup_sh = "/opt/ros/humble/setup.bash"
+    if not os.path.exists(setup_sh):
+        return
+    try:
+        out = subprocess.check_output(
+            ["bash", "-c", f"source {setup_sh} && env -0"],
+            env=env,
+        )
+        for entry in out.split(b"\x00"):
+            if b"=" in entry:
+                k, v = entry.split(b"=", 1)
+                env[k.decode("utf-8", errors="ignore")] = v.decode("utf-8", errors="ignore")
+    except Exception:
+        pass
+
+
+def _cleanup_stale_sim_processes() -> None:
+    """Terminate leftover rover_sim / ign / rviz2 processes from earlier crashed runs."""
+    patterns = (
+        "rover_sim/scripts/stereo_depth_calibrator.py",
+        "rover_sim/scripts/state_estimator.py",
+        "rover_sim/scripts/obstacle_gap_mapper.py",
+        "rover_sim/scripts/gap_confidence_evaluator.py",
+        "rover_sim/scripts/theta_star_adaptive_dwa_planner.py",
+        "rover_sim/scripts/mission_state_machine.py",
+        "ros_gz_bridge/parameter_bridge",
+        "caterpillar_rsp_params.yaml",
+        "rover_stereo.rviz",
+        "worlds/arena.sdf",
+        "ign gazebo",
+        "gz sim",
+    )
+    try:
+        ps_out = subprocess.check_output(["ps", "-eo", "pid,args"], text=True)
+    except Exception:
+        return
+    my_pid = os.getpid()
+    stale_pids = []
+    for line in ps_out.splitlines()[1:]:
+        parts = line.strip().split(None, 1)
+        if len(parts) != 2:
+            continue
+        pid_str, cmdline = parts
+        try:
+            pid = int(pid_str)
+        except ValueError:
+            continue
+        if pid == my_pid:
+            continue
+        if any(pat in cmdline for pat in patterns):
+            stale_pids.append(pid)
+    if not stale_pids:
+        return
+    print(f"Cleaning up {len(stale_pids)} stale simulation process(es)...")
+    for pid in stale_pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    time.sleep(0.4)
+    for pid in stale_pids:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
 
 def _prepend_env_path(env: dict, key: str, value: str) -> None:
@@ -30,13 +111,23 @@ def main() -> None:
     parser.add_argument("--deadline-sec", type=float, default=600.0, help="Run deadline seconds (600 Prelims / 900 Finale)")
     parser.add_argument("--max-cycles", type=int, default=2, help="Cycles to execute (0 = continuous until deadline)")
     parser.add_argument("--scan-aruco-lock", action="store_true", help="Rotate in Starting Zone until ArUco lock before launch")
+    parser.add_argument("--disable-route-memory", action="store_true", help="Disable persistent route memory reuse (baseline planner)")
+    parser.add_argument("--keep-existing", action="store_true", help="Do not clean up stale simulation processes before starting")
     args = parser.parse_args()
 
+    if not args.keep_existing:
+        _cleanup_stale_sim_processes()
+
     env = os.environ.copy()
+    _load_ros_humble_env(env)
     # Prevent OpenBLAS / MKL spin-wait contention across 6 ROS 2 Python processes on Intel i5
-    env["OMP_NUM_THREADS"] = "2"
+    env["OMP_NUM_THREADS"] = "1"
     env["OPENBLAS_NUM_THREADS"] = "1"
     env["MKL_NUM_THREADS"] = "1"
+    env.setdefault("IGN_IP", "127.0.0.1")
+    env.setdefault("ROS_LOCALHOST_ONLY", "1")
+    if env.get("DISPLAY"):
+        env.setdefault("QT_QPA_PLATFORM", "xcb")
     env.pop("LIBGL_ALWAYS_SOFTWARE", None)
 
     pkg_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -57,50 +148,70 @@ def main() -> None:
     with open(rsp_params, "w") as f:
         f.write(f"robot_state_publisher:\n  ros__parameters:\n    use_sim_time: true\n    robot_description: {json.dumps(urdf_xml)}\n")
 
-    procs = []
+    procs = []  # List of (name, Popen, pgid, required_bool)
+    cleaned_up = False
 
     def cleanup(_sig=None, _frame=None):
-        for p in reversed(procs):
-            if p.poll() is None:
-                try:
-                    os.killpg(os.getpgid(p.pid), signal.SIGTERM)
-                except Exception:
+        nonlocal cleaned_up
+        if cleaned_up:
+            return
+        cleaned_up = True
+        for _name, p, pgid, _req in reversed(procs):
+            try:
+                os.killpg(pgid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            except Exception:
+                if p.poll() is None:
                     p.terminate()
         time.sleep(0.5)
-        for p in reversed(procs):
-            if p.poll() is None:
-                try:
-                    os.killpg(os.getpgid(p.pid), signal.SIGKILL)
-                except Exception:
+        for _name, p, pgid, _req in reversed(procs):
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except Exception:
+                if p.poll() is None:
                     p.kill()
         sys.exit(0)
 
+    def _spawn(name: str, cmd: list, required: bool = True) -> None:
+        p = subprocess.Popen(
+            cmd,
+            env=env,
+            start_new_session=True,
+            preexec_fn=_set_pdeathsig,
+        )
+        procs.append((name, p, p.pid, required))
+
     signal.signal(signal.SIGINT, cleanup)
     signal.signal(signal.SIGTERM, cleanup)
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, cleanup)
 
     print("Launching Ignition Gazebo 6 (arena + Intel i5 150mm stereo rover)...")
     gz_cmd = ["ign", "gazebo", "-r", world_file]
     if args.headless:
         gz_cmd = ["ign", "gazebo", "-s", "-r", world_file]
-    procs.append(subprocess.Popen(gz_cmd, env=env, start_new_session=True))
+    _spawn("ign_gazebo", gz_cmd, required=True)
     time.sleep(2.5)
 
     print("Launching ros_gz_bridge & robot_state_publisher...")
-    procs.append(subprocess.Popen([
+    _spawn("ros_gz_bridge", [
         "ros2", "run", "ros_gz_bridge", "parameter_bridge",
         "--ros-args", "-p", f"config_file:={bridge_cfg}", "-p", "use_sim_time:=true"
-    ], env=env, start_new_session=True))
-    procs.append(subprocess.Popen([
+    ], required=True)
+    _spawn("robot_state_publisher", [
         "ros2", "run", "robot_state_publisher", "robot_state_publisher",
         "--ros-args", "--params-file", rsp_params
-    ], env=env, start_new_session=True))
+    ], required=True)
 
     if not args.no_rviz and not args.headless:
         print("Launching RViz2 (OV9281 stereo + costmap + Lazy Theta* path)...")
-        procs.append(subprocess.Popen([
+        _spawn("rviz2", [
             "ros2", "run", "rviz2", "rviz2", "-d", rviz_cfg,
             "--ros-args", "-p", "use_sim_time:=true"
-        ], env=env, start_new_session=True))
+        ], required=False)
 
     print("Launching 6 Autonomous Stereo Navigation Algorithm Nodes...")
     node_specs = [
@@ -111,7 +222,10 @@ def main() -> None:
         ]),
         ("obstacle_gap_mapper.py", []),
         ("gap_confidence_evaluator.py", []),
-        ("theta_star_adaptive_dwa_planner.py", ["-p", f"max_linear_speed:={args.max_speed}"]),
+        ("theta_star_adaptive_dwa_planner.py", [
+            "-p", f"max_linear_speed:={args.max_speed}",
+            "-p", f"enable_route_memory:={'false' if args.disable_route_memory else 'true'}",
+        ]),
         ("mission_state_machine.py", [
             "-p", f"max_linear_speed:={args.max_speed}",
             "-p", f"berm_rel_x_m:={args.berm_rel_x}",
@@ -119,6 +233,7 @@ def main() -> None:
             "-p", f"deadline_sec:={args.deadline_sec}",
             "-p", f"max_cycles:={args.max_cycles}",
             "-p", f"scan_for_aruco_lock:={'true' if args.scan_aruco_lock else 'false'}",
+            "-p", f"enable_route_memory:={'false' if args.disable_route_memory else 'true'}",
         ]),
     ]
     for fname, extra_args in node_specs:
@@ -126,11 +241,20 @@ def main() -> None:
             "python3", os.path.join(scripts_dir, fname),
             "--ros-args", "-p", "use_sim_time:=true",
         ] + extra_args
-        procs.append(subprocess.Popen(cmd, env=env, start_new_session=True))
+        _spawn(fname, cmd, required=True)
 
     print("Autonomous 2-cycle stereo simulation running. Press Ctrl+C to stop.")
     try:
-        while all(p.poll() is None for p in procs[:2]):
+        while True:
+            exited = [
+                (name, p.poll())
+                for name, p, _pgid, req in procs
+                if req and p.poll() is not None
+            ]
+            if exited:
+                name, code = exited[0]
+                print(f"[LAUNCHER] Required process '{name}' exited with code {code}; shutting down simulation.")
+                break
             time.sleep(0.5)
     finally:
         cleanup()

@@ -27,6 +27,7 @@ def generate_launch_description():
     deadline_sec = LaunchConfiguration("deadline_sec")
     max_cycles = LaunchConfiguration("max_cycles")
     scan_for_aruco_lock = LaunchConfiguration("scan_for_aruco_lock")
+    enable_route_memory = LaunchConfiguration("enable_route_memory")
     initial_world_x = LaunchConfiguration("initial_world_x")
     initial_world_y = LaunchConfiguration("initial_world_y")
     initial_world_yaw = LaunchConfiguration("initial_world_yaw")
@@ -47,6 +48,7 @@ def generate_launch_description():
         DeclareLaunchArgument("deadline_sec", default_value="600.0"),
         DeclareLaunchArgument("max_cycles", default_value="2"),
         DeclareLaunchArgument("scan_for_aruco_lock", default_value="true"),
+        DeclareLaunchArgument("enable_route_memory", default_value="true"),
         DeclareLaunchArgument("initial_world_x", default_value="1.00"),
         DeclareLaunchArgument("initial_world_y", default_value="3.25"),
         DeclareLaunchArgument("initial_world_yaw", default_value="0.0"),
@@ -132,6 +134,7 @@ def generate_launch_description():
                 "max_linear_speed": max_speed,
                 "spawn_world_x": initial_world_x,
                 "spawn_world_y": initial_world_y,
+                "enable_route_memory": enable_route_memory,
             }],
         ),
         Node(
@@ -148,6 +151,7 @@ def generate_launch_description():
                 "deadline_sec": deadline_sec,
                 "max_cycles": max_cycles,
                 "scan_for_aruco_lock": scan_for_aruco_lock,
+                "enable_route_memory": enable_route_memory,
             }],
         ),
     ])

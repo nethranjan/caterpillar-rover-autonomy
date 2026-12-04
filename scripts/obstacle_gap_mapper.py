@@ -31,7 +31,7 @@ try:
 except ImportError:
     RCLError = RuntimeError
 from sensor_msgs.msg import Imu, LaserScan, PointCloud2
-from std_msgs.msg import String
+from std_msgs.msg import MultiArrayDimension, String, UInt8MultiArray
 from visualization_msgs.msg import Marker, MarkerArray
 
 
@@ -88,8 +88,16 @@ class ObstacleGapMapperNode(Node):
         self.create_subscription(LaserScan, "sharp_ir/crater_right", lambda m: self._on_sharp_crater(m, -0.135), 5)
 
         self.costmap_pub = self.create_publisher(OccupancyGrid, "stereo/costmap", 5)
+        self.terrain_pub = self.create_publisher(UInt8MultiArray, "stereo/terrain_layers", 5)
         self.marker_pub = self.create_publisher(MarkerArray, "stereo/obstacle_markers", 5)
         self.gaps_pub = self.create_publisher(String, "stereo/gap_candidates", 5)
+
+        # Precompute morphology kernel & sealing thickness for fast 0.15 s map ticks
+        inflate_cells = int(math.ceil((self.ROVER_HALF_W + self.SIDE_CLEARANCE) / self.RES_M))
+        self._k_hard = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * inflate_cells + 1, 2 * inflate_cells + 1))
+        self._wall_cells = int(math.ceil(0.30 / self.RES_M))
+        self._min_gap_m = 2.0 * (self.ROVER_HALF_W + self.SIDE_CLEARANCE)
+        self._seal_thickness = max(3, int(math.ceil(0.25 / self.RES_M)))
 
         self.create_timer(0.15, self._publish_map_and_gaps)
         self.get_logger().info("ObstacleGapMapper initialized (Log-Odds 2.5D + Sharp IR + OpenCV ESDF)")
@@ -274,43 +282,42 @@ class ObstacleGapMapperNode(Node):
         return clusters, obs_binary
 
     def _build_inflated_costmap(self, clusters: List[dict], obs_binary: np.ndarray) -> OccupancyGrid:
-        inflate_cells = int(math.ceil((self.ROVER_HALF_W + self.SIDE_CLEARANCE) / self.RES_M))
-        k_hard = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * inflate_cells + 1, 2 * inflate_cells + 1))
-        hard_mask = cv2.dilate(obs_binary, k_hard) > 0
+        hard_mask = cv2.dilate(obs_binary, self._k_hard) > 0
 
         if self.enforce_bounds:
-            wall_cells = int(math.ceil(0.30 / self.RES_M))
-            hard_mask[:wall_cells, :] = True
-            hard_mask[-wall_cells:, :] = True
-            hard_mask[:, :wall_cells] = True
-            hard_mask[:, -wall_cells:] = True
+            wc = self._wall_cells
+            hard_mask[:wc, :] = True
+            hard_mask[-wc:, :] = True
+            hard_mask[:, :wc] = True
+            hard_mask[:, -wc:] = True
 
         # Explicitly seal any rock pair narrower than MIN_PASS_WIDTH (0.680 m)
-        min_gap_m = 2.0 * (self.ROVER_HALF_W + self.SIDE_CLEARANCE)
-        seal_thickness = max(3, int(math.ceil(0.25 / self.RES_M)))
         hard_u8 = hard_mask.astype(np.uint8)
         for i in range(len(clusters)):
             for j in range(i + 1, len(clusters)):
                 a, b = clusters[i], clusters[j]
                 cdist = math.hypot(a["x"] - b["x"], a["y"] - b["y"])
-                if cdist < 1.65 and (cdist - (a["radius"] + b["radius"])) < min_gap_m:
+                if cdist < 1.65 and (cdist - (a["radius"] + b["radius"])) < self._min_gap_m:
                     ax_i = int(np.clip(a["x"] / self.RES_M, 0, self.nx - 1))
                     ay_i = int(np.clip(a["y"] / self.RES_M, 0, self.ny - 1))
                     bx_i = int(np.clip(b["x"] / self.RES_M, 0, self.nx - 1))
                     by_i = int(np.clip(b["y"] / self.RES_M, 0, self.ny - 1))
-                    cv2.line(hard_u8, (ax_i, ay_i), (bx_i, by_i), 1, thickness=seal_thickness)
+                    cv2.line(hard_u8, (ax_i, ay_i), (bx_i, by_i), 1, thickness=self._seal_thickness)
         hard_mask = hard_u8 > 0
 
-        # C++ Euclidean Distance Transform (ESDF) on free cells -> smooth centering potential (0..78)
+        # C++ Euclidean Distance Transform (ESDF) on free cells -> compact centering potential (0..68)
         free_u8 = (~hard_mask).astype(np.uint8)
         dist_m = cv2.distanceTransform(free_u8, cv2.DIST_L2, 3) * self.RES_M
-        esdf_cost = np.clip((0.45 - dist_m) / 0.45, 0.0, 1.0) * 78.0
+        esdf_cost = np.clip((0.32 - dist_m) / 0.32, 0.0, 1.0) * 68.0
 
         # 2.5D Traversability slope/roughness penalty (0..22) on observed free cells
         gx = cv2.Sobel(self.ema_z, cv2.CV_32F, 1, 0, ksize=3) / (8.0 * self.RES_M)
         gy = cv2.Sobel(self.ema_z, cv2.CV_32F, 0, 1, ksize=3) / (8.0 * self.RES_M)
         slope_mag = np.hypot(gx, gy)
-        observed = (self.log_odds < -0.10) | (self.hit_count > 0)
+        mean_z3 = cv2.boxFilter(self.ema_z, cv2.CV_32F, (3, 3))
+        mean_z2_3 = cv2.boxFilter(self.ema_z * self.ema_z, cv2.CV_32F, (3, 3))
+        rough_m = np.sqrt(np.maximum(0.0, mean_z2_3 - mean_z3 * mean_z3))
+        observed = (np.abs(self.log_odds) >= 0.05) | (self.hit_count > 0)
         trav_penalty = np.where(
             observed,
             np.clip(
@@ -325,6 +332,26 @@ class ObstacleGapMapperNode(Node):
         grid_vals = np.round(soft_cost).astype(np.int8)
         grid_vals[hard_mask] = 100
 
+        # Publish compact 4-channel terrain layer tensor (obs_conf, elev, slope, rough+crater)
+        obs_conf = np.where(
+            observed,
+            np.clip(np.round(np.maximum(np.abs(self.log_odds) / 3.0, 0.25) * 255.0), 1, 255),
+            0,
+        ).astype(np.uint8)
+        elev_code = np.clip(np.round(128.0 + self.ema_z * 200.0), 0, 255).astype(np.uint8)
+        slope_pct = np.clip(np.round(slope_mag * 100.0), 0, 255).astype(np.uint8)
+        crater_bit = ((self.ema_z < -0.028) & (self.log_odds > 0.40)).astype(np.uint8) << 7
+        rough_code = np.clip(np.round(rough_m * 500.0), 0, 127).astype(np.uint8) | crater_bit
+        layers = np.stack([obs_conf, elev_code, slope_pct, rough_code], axis=0)
+        tmsg = UInt8MultiArray()
+        tmsg.layout.dim = [
+            MultiArrayDimension(label="channels", size=4, stride=4 * self.ny * self.nx),
+            MultiArrayDimension(label=f"height_mm_{int(round(self.RES_M * 1000))}", size=self.ny, stride=self.ny * self.nx),
+            MultiArrayDimension(label="width", size=self.nx, stride=self.nx),
+        ]
+        tmsg.data = layers.tobytes()
+        self.terrain_pub.publish(tmsg)
+
         msg = OccupancyGrid()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.header.frame_id = "world"
@@ -334,7 +361,7 @@ class ObstacleGapMapperNode(Node):
         msg.info.origin.position.x = 0.0
         msg.info.origin.position.y = 0.0
         msg.info.origin.position.z = 0.30
-        msg.data = grid_vals.flatten().tolist()
+        msg.data = grid_vals.ravel().tolist()
         return msg
 
     def _publish_map_and_gaps(self) -> None:
@@ -342,30 +369,31 @@ class ObstacleGapMapperNode(Node):
         self.costmap_pub.publish(self._build_inflated_costmap(clusters, obs_binary))
         rx, ry, ryaw = self.rover_world
 
-        now_stamp = self.get_clock().now().to_msg()
-        ma = MarkerArray()
-        for idx, cl in enumerate(clusters):
-            m = Marker()
-            m.header.frame_id = "world"
-            m.header.stamp = now_stamp
-            m.ns = "detected_obstacles"
-            m.id = idx
-            m.type = Marker.CYLINDER
-            m.action = Marker.ADD
-            m.pose.position.x = cl["x"]
-            m.pose.position.y = cl["y"]
-            m.pose.position.z = 0.42 if cl["type"] == "rock" else 0.26
-            m.scale.x = cl["radius"] * 2.0
-            m.scale.y = cl["radius"] * 2.0
-            m.scale.z = 0.24 if cl["type"] == "rock" else 0.08
-            m.color.a = 0.85
-            if cl["type"] == "rock":
-                m.color.r, m.color.g, m.color.b = 0.90, 0.35, 0.10
-            else:
-                m.color.r, m.color.g, m.color.b = 0.55, 0.25, 0.85
-            m.lifetime.sec = 1
-            ma.markers.append(m)
-        self.marker_pub.publish(ma)
+        if self.marker_pub.get_subscription_count() > 0:
+            now_stamp = self.get_clock().now().to_msg()
+            ma = MarkerArray()
+            for idx, cl in enumerate(clusters):
+                m = Marker()
+                m.header.frame_id = "world"
+                m.header.stamp = now_stamp
+                m.ns = "detected_obstacles"
+                m.id = idx
+                m.type = Marker.CYLINDER
+                m.action = Marker.ADD
+                m.pose.position.x = cl["x"]
+                m.pose.position.y = cl["y"]
+                m.pose.position.z = 0.42 if cl["type"] == "rock" else 0.26
+                m.scale.x = cl["radius"] * 2.0
+                m.scale.y = cl["radius"] * 2.0
+                m.scale.z = 0.24 if cl["type"] == "rock" else 0.08
+                m.color.a = 0.85
+                if cl["type"] == "rock":
+                    m.color.r, m.color.g, m.color.b = 0.90, 0.35, 0.10
+                else:
+                    m.color.r, m.color.g, m.color.b = 0.55, 0.25, 0.85
+                m.lifetime.sec = 1
+                ma.markers.append(m)
+            self.marker_pub.publish(ma)
 
         forward_obs = []
         for cl in clusters:

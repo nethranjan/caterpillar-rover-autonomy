@@ -1,0 +1,79 @@
+# Physical 4WD Skid-Steer Rover - Encoder-Only Navigation Parameters
+#
+# CRITICAL: Do NOT run ground tests until physical hardware parameters below
+# are measured and calibrated using `scripts/encoder_hardware_tests.py`:
+#   1. Measure actual wheel radius and track width on the physical rover.
+#   2. Set `counts_per_rev` / `counts_per_rev_wheels` from Test 1 (Encoder Counting Test).
+#   3. Verify `encoder_directions` & `motor_directions` with wheels raised (Test 2 & 3).
+#   4. Calibrate `turn_slip_factor` using Test 5 (90-degree Turning Calibration).
+
+/**:
+  ros__parameters:
+    use_sim_time: false
+
+arduino_hardware_bridge:
+  ros__parameters:
+    serial_port: "/dev/ttyACM0"
+    baud_rate: 115200
+    cmd_timeout_s: 0.50
+    serial_timeout_s: 0.60
+    publish_odom: false
+    publish_legacy_sensors: false
+
+encoder_odometry_node:
+  ros__parameters:
+    # --- Hardware Geometry & Calibration (MEASURE ON PHYSICAL ROVER) ---
+    # 0.0 / 0 forces explicit calibration before autonomous motion is allowed.
+    wheel_radius_m: 0.100                # CAD nominal 0.100 m; verify with calipers/tape
+    counts_per_rev: 0                    # CALIBRATION_REQUIRED: run Test 1 (e.g., rotate wheel 1 rev)
+    counts_per_rev_wheels: [0, 0, 0, 0]  # Optional per-wheel CPR [FL, FR, RL, RR]
+    gear_ratio: 1.0                      # Set if CPR is at motor shaft instead of wheel shaft
+    track_width_m: 0.570                 # CAD nominal 0.570 m; verify center-to-center width
+    turn_slip_factor: 1.0                # CALIBRATION_REQUIRED: update from Test 5 (90 deg turn)
+
+    # Wheel order: [FL, FR, RL, RR]
+    wheel_arrangement: "4wd_skid_steer"
+    active_encoders: [true, true, true, true]
+    encoder_directions: [1, 1, 1, 1]     # Verify sign in Test 1 (+ = forward wheel rotation)
+    motor_directions: [1, 1, 1, 1]       # Verify sign in Test 2 with wheels raised
+
+    # Abnormal wheel-difference & timeout diagnostics
+    abnormal_diff_ratio: 0.45
+    abnormal_diff_min_m: 0.015
+    abnormal_consec_fault_ticks: 8
+    encoder_timeout_s: 0.40
+    odom_frame_id: "odom"
+    base_frame_id: "base_link"
+    publish_tf: true
+
+waypoint_executor_node:
+  ros__parameters:
+    # --- Initial Safety Limits ---
+    max_linear_speed: 0.10               # m/s
+    max_angular_speed: 0.25              # rad/s
+    max_linear_accel: 0.25               # m/s^2
+    max_angular_accel: 0.60              # rad/s^2
+    position_tolerance_m: 0.05           # m
+    heading_tolerance_deg: 3.0           # degrees
+
+    # --- Kinematics & Turning Slip ---
+    track_width_m: 0.570
+    turn_slip_factor: 1.0                # Keep matched with encoder_odometry_node
+
+    # --- Closed-Loop PID Gains (tune on ground after calibration) ---
+    lin_kp: 1.10
+    lin_ki: 0.08
+    lin_kd: 0.05
+    sync_kp: 2.20
+    sync_ki: 0.15
+    ang_kp: 1.35
+    ang_ki: 0.10
+    ang_kd: 0.04
+    min_linear_speed: 0.03
+    min_angular_speed: 0.08
+
+    # --- Watchdogs ---
+    require_serial: true
+    encoder_timeout_s: 0.40
+    movement_timeout_s: 45.0
+    settle_time_s: 0.25

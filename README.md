@@ -27,8 +27,11 @@ See [`ALGORITHMS.md`](ALGORITHMS.md) for a complete reference of every algorithm
 | [`scripts/state_estimator.py`](scripts/state_estimator.py) | Slip-immune EKF fusing IMU gyro (online bias cal + thermal tracking + accel fallback), encoders, calibrated off-world Stereo VO, `localization/slip_ratio` & `localization/health` |
 | [`scripts/obstacle_gap_mapper.py`](scripts/obstacle_gap_mapper.py) | Probabilistic 2.5D log-odds elevation + traversability slope/roughness cost layer + 4× Sharp IR fusion + ESDF `distanceTransform` + 25 cm gap-seal |
 | [`scripts/gap_confidence_evaluator.py`](scripts/gap_confidence_evaluator.py) | Spatially-tracked multi-factor gap confidence scoring (`>= 0.680 m` clearance, `> 90%` gate) + subscriber-gated 640×360 overlay |
-| [`scripts/theta_star_adaptive_dwa_planner.py`](scripts/theta_star_adaptive_dwa_planner.py) | Corner-cut-safe Lazy Theta* + Dynamic-Window 3-circle ESDF DWA (`-0.16..+0.15 m`) + tail-swing check + dig-mode IR cutoff + watchdogs |
-| [`scripts/mission_state_machine.py`](scripts/mission_state_machine.py) | ROS-clock multi-cycle executive (`600s`/`900s`): lane-alternating shallow-skim sweeping trench, slip-modulated dig speed, hinge angle & clean-out tail |
+| [`scripts/theta_star_adaptive_dwa_planner.py`](scripts/theta_star_adaptive_dwa_planner.py) | Corner-cut-safe Lazy Theta* + Dynamic-Window 3-circle ESDF DWA (`-0.16..+0.15 m`) + Hybrid Route Replay + watchdogs |
+| [`scripts/route_memory_manager.py`](scripts/route_memory_manager.py) | Atomic SHA-256 versioned persistent route memory (`route_memory/mission_XX/` + `best_validated_route.json`, multi-objective cost `J`) |
+| [`scripts/route_validator.py`](scripts/route_validator.py) | Live footprint, costmap, inflation, elevation/slope/roughness, crater, unknown-terrain & payload-aware validation (`VALID`/`PARTIALLY_VALID`/`INVALID`) |
+| [`scripts/route_replay_controller.py`](scripts/route_replay_controller.py) | Mode A replay, Mode B partial detour splicing, Mode C full replanning, monotonic waypoint tracker & adaptive speed zones |
+| [`scripts/mission_state_machine.py`](scripts/mission_state_machine.py) | ROS-clock multi-cycle executive (`600s`/`900s`): lane-alternating shallow-skim sweeping trench, route-memory states, sensor hold, E-STOP |
 | [`scripts/ov9281_stereo_driver.py`](scripts/ov9281_stereo_driver.py) | Dual OV9281 USB V4L2 synchronized stereo capture node |
 | [`scripts/arduino_hardware_bridge.py`](scripts/arduino_hardware_bridge.py) | Arduino Mega 2560 UART bridge (drive, conveyor duty & hinge angle, hopper, encoders, IMU, Sharp IR, stale-telemetry E-STOP, PZEM) |
 

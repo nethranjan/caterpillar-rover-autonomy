@@ -63,6 +63,12 @@ This document catalogs every autonomous perception, calibration, localization, m
   2. **Slip- & Current-Modulated Skim Speed + Hinge Control:** Pre-spins the conveyor `0.5 m` before zone entry (`0.70` duty), drives faster shallow-skim passes (`0.28 m/s`, `conveyor_angle=1.0`) when traction is high and feathers cut angle/speed (`0.14–0.18 m/s`, `0.62–0.82`) if `slip_ratio >= 0.16` or motor current spikes, finishing with a `1.3 s` active clean-out tail while lifting the chute (`0.0`) on departure.
   3. **Yield Telemetry:** Tracks integrated real-ground trench length, estimated `hopper_fill_pct`, and `total_sand_kg` in `/mission/telemetry` alongside `[MCJ CALLOUT]` logs.
 
+### 4C. Persistent Route Memory & Intelligent Path Reuse (`scripts/route_memory_manager.py`, `route_validator.py`, `route_replay_controller.py`)
+- **What it does:**
+  1. **First-Cycle Learning & Atomic Persistence (`route_memory_manager.py`):** Records physical rover trajectories (`x, y, heading, timestamp, desired/actual velocities, waypoint_index, terrain_class, clearance_m, elevation, slope, roughness, slip, turning points`) separately from Lazy Theta* planned paths and stores `outbound`, `outbound_berm`, and `return` segments (`empty` vs `loaded`, `excavation_approach`, `dumping_approach`) atomically in `route_memory/mission_XX/` + `best_validated_route.json` with SHA-256 integrity checks and multi-objective cost ranking `J = w1*D + w2*T + w3*R + w4*S + w5*E` (never overwriting safer routes with higher-risk shortcuts).
+  2. **Live Terrain-Aware Route Validation (`route_validator.py`):** Checks map/frame/resolution compatibility, localization uncertainty, full 3-circle footprint + inflation, elevation/slope/roughness, negative crater obstacles, unknown terrain (`/stereo/terrain_layers`), and stricter `loaded` payload limits to classify saved routes as `VALID`, `PARTIALLY_VALID`, or `INVALID`.
+  3. **Hybrid Replay & Adaptive Speed Zones (`route_replay_controller.py`):** Executes Mode A (`ROUTE_REPLAY`, skipping Lazy Theta* while keeping DWA active), Mode B (`PARTIAL_REPLANNING` splicing local Lazy Theta* around blocked spans), Mode C (`FULL_REPLANNING`), or `ROUTE_RECOVERY` with hysteresis cooldown, monotonic bounded waypoint progression, braking/traction-aware speed zones (`STRAIGHT_VALIDATED`, `TURNING`, `NARROW_PASSAGE`, `EXCAVATION_APPROACH`, `DUMPING_APPROACH`, `UNCERTAIN_TERRAIN`).
+
 ---
 
 ## 5. Real-World Hardware Drivers (Intel i5 Mini PC)

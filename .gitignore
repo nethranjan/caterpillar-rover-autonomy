@@ -8,3 +8,6 @@ log/
 logs/*.csv
 *.swp
 *.tmp
+route_memory/*.tmp.*
+route_memory/mission_*/
+route_memory/best_validated_route.json

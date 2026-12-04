@@ -4,7 +4,7 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import AppendEnvironmentVariable, DeclareLaunchArgument, IncludeLaunchDescription
+from launch.actions import AppendEnvironmentVariable, DeclareLaunchArgument, IncludeLaunchDescription, SetEnvironmentVariable
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import Command, LaunchConfiguration
@@ -13,6 +13,8 @@ from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
+    enable_route_memory = LaunchConfiguration("enable_route_memory")
+
     pkg_share = get_package_share_directory("rover_sim")
     ros_gz_sim_share = get_package_share_directory("ros_gz_sim")
 
@@ -128,6 +130,7 @@ def generate_launch_description():
         parameters=[{
             "use_sim_time": use_sim_time,
             "max_linear_speed": max_speed,
+            "enable_route_memory": enable_route_memory,
         }],
         output="screen",
     )
@@ -144,6 +147,7 @@ def generate_launch_description():
             "deadline_sec": deadline_sec,
             "max_cycles": max_cycles,
             "scan_for_aruco_lock": scan_for_aruco_lock,
+            "enable_route_memory": enable_route_memory,
         }],
         output="screen",
     )
@@ -161,6 +165,12 @@ def generate_launch_description():
             DeclareLaunchArgument("deadline_sec", default_value="600.0"),
             DeclareLaunchArgument("max_cycles", default_value="2"),
             DeclareLaunchArgument("scan_for_aruco_lock", default_value="false"),
+            DeclareLaunchArgument("enable_route_memory", default_value="true"),
+            SetEnvironmentVariable("IGN_IP", "127.0.0.1"),
+            SetEnvironmentVariable("ROS_LOCALHOST_ONLY", "1"),
+            SetEnvironmentVariable("OMP_NUM_THREADS", "1"),
+            SetEnvironmentVariable("OPENBLAS_NUM_THREADS", "1"),
+            SetEnvironmentVariable("MKL_NUM_THREADS", "1"),
             set_ign_resource_path,
             set_ign_plugin_path,
             gz_sim,

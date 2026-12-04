@@ -1,0 +1,22 @@
+# Sample Autonomous Waypoint Sequence (Distances in metres, Angles in degrees)
+movements:
+  - type: forward
+    distance: 0.5
+
+  - type: turn
+    angle: 90
+
+  - type: forward
+    distance: 0.5
+
+  - type: turn
+    angle: 90
+
+  - type: forward
+    distance: 0.5
+
+  - type: turn
+    angle: 90
+
+  - type: forward
+    distance: 0.5

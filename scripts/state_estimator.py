@@ -127,6 +127,7 @@ class StateEstimatorNode(Node):
 
         # IMU gyro Z bias estimator
         self.prev_imu_t: Optional[float] = None
+        self.prev_imu_qyaw: Optional[float] = None
         self.gyro_bias_z = 0.0
         self._bias_samples = []
         self._bias_calibrated = False
@@ -233,8 +234,9 @@ class StateEstimatorNode(Node):
         q_norm_sq = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w
         dt_imu = (t - self.prev_imu_t) if self.prev_imu_t is not None else 0.0
         has_valid_dt = 0.0 < dt_imu < 0.25
+        q_yaw_cur: Optional[float] = None
         if q_norm_sq > 0.25 and msg.orientation_covariance[0] >= 0.0:
-            _, self.pitch, self.roll = yaw_pitch_roll_from_quat(q.x, q.y, q.z, q.w)
+            q_yaw_cur, self.pitch, self.roll = yaw_pitch_roll_from_quat(q.x, q.y, q.z, q.w)
         else:
             # Complementary gyro + accel roll/pitch fallback for raw hardware IMUs without quaternion fusion
             ax = float(msg.linear_acceleration.x)
@@ -267,6 +269,8 @@ class StateEstimatorNode(Node):
             self.gyro_bias_z = 0.992 * self.gyro_bias_z + 0.008 * wz_raw
 
         if self.use_gt:
+            self.prev_imu_qyaw = q_yaw_cur
+            self.prev_imu_t = t
             return
 
         wz_corr = wz_raw - self.gyro_bias_z
@@ -276,8 +280,12 @@ class StateEstimatorNode(Node):
 
         if self.prev_imu_t is not None:
             dt = t - self.prev_imu_t
-            if 0.0 < dt < 0.25:
+            if dt >= 0.15 and q_yaw_cur is not None and self.prev_imu_qyaw is not None and dt < 2.0:
+                # Over ROS/Gazebo scheduling gaps, use IMU onboard orientation delta to prevent turn loss
+                self.yaw = normalize_angle(self.yaw + normalize_angle(q_yaw_cur - self.prev_imu_qyaw))
+            elif 0.0 < dt < 1.50:
                 self.yaw = normalize_angle(self.yaw + wz_corr * dt)
+        self.prev_imu_qyaw = q_yaw_cur
         self.prev_imu_t = t
 
     def _on_wheel_odom(self, msg: Odometry) -> None:
@@ -307,8 +315,8 @@ class StateEstimatorNode(Node):
 
                 # Detect skid-steer sand slip by comparing encoder yaw rate vs IMU gyro
                 slip_err = abs(w_enc - self.wz)
-                slip_weight = 0.55 if slip_err > 0.25 else 1.0
-                ang_slip = max(0.0, min(1.0, slip_err / max(0.35, abs(self.wz) + 0.35)))
+                slip_weight = 0.80 if slip_err > 0.30 else 1.0
+                ang_slip = max(0.0, min(1.0, 0.55 * slip_err / max(0.35, abs(self.wz) + 0.35)))
                 self.slip_ratio = 0.85 * self.slip_ratio + 0.15 * ang_slip
 
                 # Propagate in world frame using IMU-fused heading (immune to wheel yaw drift!)
@@ -483,7 +491,7 @@ class StateEstimatorNode(Node):
                     if abs(self.vx) > 0.06
                     else 0.0
                 )
-                ang_slip = max(0.0, min(1.0, abs(self.w_enc - self.wz) / max(0.35, abs(self.wz) + 0.35)))
+                ang_slip = max(0.0, min(1.0, 0.55 * abs(self.w_enc - self.wz) / max(0.35, abs(self.wz) + 0.35)))
                 self.slip_ratio = 0.45 * max(long_slip, ang_slip) + 0.55 * self.slip_ratio
 
         self.prev_vo_t = t_d
