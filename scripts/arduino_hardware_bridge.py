@@ -58,6 +58,7 @@ class ArduinoHardwareBridgeNode(Node):
         self.cmd_vx = 0.0
         self.cmd_wz = 0.0
         self.conveyor_duty = 0.0
+        self.conveyor_angle = 0.0
         self.dump_open = False
         self.last_cmd_ns = 0
 
@@ -65,9 +66,12 @@ class ArduinoHardwareBridgeNode(Node):
         self.y = 0.0
         self.yaw = 0.0
         self.last_tel_ns: Optional[int] = None
+        self._boot_ns = self.get_clock().now().nanoseconds
+        self._last_tel_warn_ns = 0
 
         self.create_subscription(Twist, "cmd_vel", self._on_cmd_vel, 10)
         self.create_subscription(Float32, "actuator/conveyor_cmd", self._on_conveyor, 10)
+        self.create_subscription(Float32, "actuator/conveyor_angle_cmd", self._on_conveyor_angle, 10)
         self.create_subscription(Bool, "actuator/hopper_dump", self._on_dump, 10)
 
         self.odom_pub = self.create_publisher(Odometry, "odom", 20)
@@ -90,6 +94,9 @@ class ArduinoHardwareBridgeNode(Node):
 
     def _on_conveyor(self, msg: Float32) -> None:
         self.conveyor_duty = max(-1.0, min(1.0, float(msg.data)))
+
+    def _on_conveyor_angle(self, msg: Float32) -> None:
+        self.conveyor_angle = max(0.0, min(1.0, float(msg.data)))
 
     def _on_dump(self, msg: Bool) -> None:
         self.dump_open = bool(msg.data)
@@ -117,7 +124,18 @@ class ArduinoHardwareBridgeNode(Node):
         if self.ser is None:
             return
 
-        pkt = f"CMD,{vx_out:.3f},{wz_out:.3f},{self.conveyor_duty:.2f},{int(self.dump_open)}\n"
+        tel_ref_ns = self.last_tel_ns if self.last_tel_ns is not None else self._boot_ns
+        tel_age_s = (now_ns - tel_ref_ns) * 1e-9
+        if tel_age_s > 0.60:
+            vx_out, wz_out = 0.0, 0.0
+            es = Bool()
+            es.data = True
+            self.estop_pub.publish(es)
+            if (now_ns - self._last_tel_warn_ns) * 1e-9 > 2.0:
+                self._last_tel_warn_ns = now_ns
+                self.get_logger().warn(f"Arduino telemetry stale ({tel_age_s:.2f}s > 0.60s); asserting fail-safe E-stop.")
+
+        pkt = f"CMD,{vx_out:.3f},{wz_out:.3f},{self.conveyor_duty:.2f},{int(self.dump_open)},{self.conveyor_angle:.2f}\n"
         try:
             self.ser.write(pkt.encode("ascii"))
             while self.ser.in_waiting > 0:
@@ -199,7 +217,7 @@ class ArduinoHardwareBridgeNode(Node):
     def destroy_node(self) -> None:
         if self.ser is not None:
             try:
-                self.ser.write(b"CMD,0.000,0.000,0.00,0\n")
+                self.ser.write(b"CMD,0.000,0.000,0.00,0,0.00\n")
                 self.ser.close()
             except Exception:
                 pass

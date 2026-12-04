@@ -130,74 +130,79 @@ def sand_height(x: float, y: float) -> float:
     return max(0.02, z)
 
 
-def generate_terrain_meshes(stl_path: str, obj_path: str, step: float = 0.035) -> int:
-    nx = int(round(ARENA_LENGTH_X / step))
-    ny = int(round(ARENA_WIDTH_Y / step))
-    dx = ARENA_LENGTH_X / nx
-    dy = ARENA_WIDTH_Y / ny
+def generate_terrain_meshes(stl_path: str, obj_path: str, vis_step: float = 0.040, col_step: float = 0.080) -> Tuple[int, int]:
+    def _build_grid(step: float):
+        nx = int(round(ARENA_LENGTH_X / step))
+        ny = int(round(ARENA_WIDTH_Y / step))
+        dx = ARENA_LENGTH_X / nx
+        dy = ARENA_WIDTH_Y / ny
 
-    verts: List[Vec3] = []
-    uvs: List[Vec2] = []
-    top_idx = [[0] * (ny + 1) for _ in range(nx + 1)]
+        verts: List[Vec3] = []
+        uvs: List[Vec2] = []
+        top_idx = [[0] * (ny + 1) for _ in range(nx + 1)]
 
-    for i in range(nx + 1):
-        for j in range(ny + 1):
+        for i in range(nx + 1):
+            for j in range(ny + 1):
+                x = i * dx
+                y = j * dy
+                z = sand_height(x, y)
+                verts.append((x, y, z))
+                uvs.append((x / ARENA_LENGTH_X, y / ARENA_WIDTH_Y))
+                top_idx[i][j] = len(verts)
+
+        bot_y0, bot_ymax = [], []
+        for i in range(nx + 1):
             x = i * dx
+            verts.append((x, 0.0, 0.0))
+            uvs.append((x / ARENA_LENGTH_X, 0.0))
+            bot_y0.append(len(verts))
+            verts.append((x, ARENA_WIDTH_Y, 0.0))
+            uvs.append((x / ARENA_LENGTH_X, 1.0))
+            bot_ymax.append(len(verts))
+
+        bot_x0, bot_xmax = [], []
+        for j in range(ny + 1):
             y = j * dy
-            z = sand_height(x, y)
-            verts.append((x, y, z))
-            uvs.append((x / ARENA_LENGTH_X, y / ARENA_WIDTH_Y))
-            top_idx[i][j] = len(verts)
+            verts.append((0.0, y, 0.0))
+            uvs.append((0.0, y / ARENA_WIDTH_Y))
+            bot_x0.append(len(verts))
+            verts.append((ARENA_LENGTH_X, y, 0.0))
+            uvs.append((1.0, y / ARENA_WIDTH_Y))
+            bot_xmax.append(len(verts))
 
-    bot_y0, bot_ymax = [], []
-    for i in range(nx + 1):
-        x = i * dx
-        verts.append((x, 0.0, 0.0))
-        uvs.append((x / ARENA_LENGTH_X, 0.0))
-        bot_y0.append(len(verts))
-        verts.append((x, ARENA_WIDTH_Y, 0.0))
-        uvs.append((x / ARENA_LENGTH_X, 1.0))
-        bot_ymax.append(len(verts))
+        obj_faces: List[Tuple[Tuple[int, int], Tuple[int, int], Tuple[int, int]]] = []
+        stl_tris: List[Tuple[Vec3, Vec3, Vec3]] = []
 
-    bot_x0, bot_xmax = [], []
-    for j in range(ny + 1):
-        y = j * dy
-        verts.append((0.0, y, 0.0))
-        uvs.append((0.0, y / ARENA_WIDTH_Y))
-        bot_x0.append(len(verts))
-        verts.append((ARENA_LENGTH_X, y, 0.0))
-        uvs.append((1.0, y / ARENA_WIDTH_Y))
-        bot_xmax.append(len(verts))
+        def add_tri(i1: int, i2: int, i3: int) -> None:
+            obj_faces.append(((i1, i1), (i2, i2), (i3, i3)))
+            stl_tris.append((verts[i1 - 1], verts[i2 - 1], verts[i3 - 1]))
 
-    obj_faces: List[Tuple[Tuple[int, int], Tuple[int, int], Tuple[int, int]]] = []
-    stl_tris: List[Tuple[Vec3, Vec3, Vec3]] = []
+        for i in range(nx):
+            for j in range(ny):
+                p00, p10 = top_idx[i][j], top_idx[i + 1][j]
+                p11, p01 = top_idx[i + 1][j + 1], top_idx[i][j + 1]
+                add_tri(p00, p10, p11)
+                add_tri(p00, p11, p01)
 
-    def add_tri(i1: int, i2: int, i3: int) -> None:
-        obj_faces.append(((i1, i1), (i2, i2), (i3, i3)))
-        stl_tris.append((verts[i1 - 1], verts[i2 - 1], verts[i3 - 1]))
+        for i in range(nx):
+            add_tri(bot_y0[i], bot_y0[i + 1], top_idx[i + 1][0])
+            add_tri(bot_y0[i], top_idx[i + 1][0], top_idx[i][0])
+            add_tri(bot_ymax[i + 1], bot_ymax[i], top_idx[i][ny])
+            add_tri(bot_ymax[i + 1], top_idx[i][ny], top_idx[i + 1][ny])
 
-    for i in range(nx):
         for j in range(ny):
-            p00, p10 = top_idx[i][j], top_idx[i + 1][j]
-            p11, p01 = top_idx[i + 1][j + 1], top_idx[i][j + 1]
-            add_tri(p00, p10, p11)
-            add_tri(p00, p11, p01)
+            add_tri(bot_x0[j + 1], bot_x0[j], top_idx[0][j])
+            add_tri(bot_x0[j + 1], top_idx[0][j], top_idx[0][j + 1])
+            add_tri(bot_xmax[j], bot_xmax[j + 1], top_idx[nx][j + 1])
+            add_tri(bot_xmax[j], top_idx[nx][j + 1], top_idx[nx][j])
 
-    for i in range(nx):
-        add_tri(bot_y0[i], bot_y0[i + 1], top_idx[i + 1][0])
-        add_tri(bot_y0[i], top_idx[i + 1][0], top_idx[i][0])
-        add_tri(bot_ymax[i + 1], bot_ymax[i], top_idx[i][ny])
-        add_tri(bot_ymax[i + 1], top_idx[i][ny], top_idx[i + 1][ny])
+        return verts, uvs, obj_faces, stl_tris
 
-    for j in range(ny):
-        add_tri(bot_x0[j + 1], bot_x0[j], top_idx[0][j])
-        add_tri(bot_x0[j + 1], top_idx[0][j], top_idx[0][j + 1])
-        add_tri(bot_xmax[j], bot_xmax[j + 1], top_idx[nx][j + 1])
-        add_tri(bot_xmax[j], top_idx[nx][j + 1], top_idx[nx][j])
-
-    write_binary_stl(stl_path, stl_tris)
-    write_obj(obj_path, verts, uvs, obj_faces)
-    return len(stl_tris)
+    v_verts, v_uvs, v_faces, _ = _build_grid(vis_step)
+    write_obj(obj_path, v_verts, v_uvs, v_faces)
+    _, _, _, c_tris = _build_grid(col_step)
+    write_binary_stl(stl_path, c_tris)
+    return len(v_faces), len(c_tris)
 
 
 def _icosphere(subdivisions: int) -> Tuple[List[Vec3], List[Tuple[int, int, int]]]:
@@ -517,19 +522,23 @@ def generate_wood_and_prop_textures(tex_dir: str) -> None:
         dh.polygon([(x0, 256), (x0 + 32, 256), (x0 + 288, 0), (x0 + 256, 0)], fill=(28, 30, 34))
     hz.save(os.path.join(tex_dir, "hazard_yellow.png"))
 
-    # 25cm x 25cm ArUco DICT_4X4_50 (ID=0) navigation marker board (Starting Zone perimeter)
-    # Valid 4x4 bit pattern for OpenCV DICT_4X4_50 ID=0 surrounded by 1-cell black border + white quiet zone
-    try:
-        import cv2
-        aruco_dict = cv2.aruco.Dictionary_get(cv2.aruco.DICT_4X4_50)
-        tag = cv2.aruco.drawMarker(aruco_dict, 0, 200)
-        bordered = cv2.copyMakeBorder(tag, 28, 28, 28, 28, cv2.BORDER_CONSTANT, value=255)
-        Image.fromarray(bordered, mode="L").convert("RGB").save(os.path.join(tex_dir, "aruco_marker.png"))
-    except Exception:
-        mk = Image.new("RGB", (256, 256), (245, 245, 245))
-        dm = ImageDraw.Draw(mk)
-        dm.rectangle([28, 28, 228, 228], fill=(20, 20, 24))
-        mk.save(os.path.join(tex_dir, "aruco_marker.png"))
+    # 25cm x 25cm ArUco DICT_4X4_50 navigation marker boards (IDs 0..5, Starting Zone perimeter walls only)
+    # Valid 4x4 bit pattern surrounded by 1-cell black border + white quiet zone (1 tag per marker per Page 12)
+    for marker_id in range(6):
+        out_name = f"aruco_marker_{marker_id}.png"
+        try:
+            import cv2
+            aruco_dict = cv2.aruco.Dictionary_get(cv2.aruco.DICT_4X4_50)
+            tag = cv2.aruco.drawMarker(aruco_dict, marker_id, 200)
+            bordered = cv2.copyMakeBorder(tag, 28, 28, 28, 28, cv2.BORDER_CONSTANT, value=255)
+            img_m = Image.fromarray(bordered, mode="L").convert("RGB")
+        except Exception:
+            img_m = Image.new("RGB", (256, 256), (245, 245, 245))
+            dm = ImageDraw.Draw(img_m)
+            dm.rectangle([28, 28, 228, 228], fill=(20, 20, 24))
+        img_m.save(os.path.join(tex_dir, out_name))
+        if marker_id == 0:
+            img_m.save(os.path.join(tex_dir, "aruco_marker.png"))
 
 
 def main() -> None:
@@ -541,11 +550,11 @@ def main() -> None:
     os.makedirs(tex_dir, exist_ok=True)
     os.makedirs(rover_mesh_dir, exist_ok=True)
 
-    terrain_tris = generate_terrain_meshes(
+    vis_tris, col_tris = generate_terrain_meshes(
         os.path.join(mesh_dir, "sand_terrain.stl"),
         os.path.join(mesh_dir, "sand_terrain.obj"),
     )
-    print(f"Generated terrain meshes ({terrain_tris} tris)")
+    print(f"Generated terrain meshes (visual={vis_tris} tris, collision={col_tris} tris)")
 
     for stem, r_xy, h_z, seed in BOULDERS:
         v_tris, c_tris = generate_rock_meshes(

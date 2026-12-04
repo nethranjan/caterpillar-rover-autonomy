@@ -30,6 +30,11 @@ def generate_launch_description():
     rviz = LaunchConfiguration("rviz")
     use_ground_truth = LaunchConfiguration("use_ground_truth")
     max_speed = LaunchConfiguration("max_speed")
+    berm_rel_x = LaunchConfiguration("berm_rel_x")
+    berm_rel_y = LaunchConfiguration("berm_rel_y")
+    deadline_sec = LaunchConfiguration("deadline_sec")
+    max_cycles = LaunchConfiguration("max_cycles")
+    scan_for_aruco_lock = LaunchConfiguration("scan_for_aruco_lock")
 
     robot_description = ParameterValue(
         Command(["xacro ", xacro_file, " rover_name:=", rover_name]),
@@ -95,6 +100,7 @@ def generate_launch_description():
         parameters=[{
             "use_sim_time": use_sim_time,
             "use_ground_truth": use_ground_truth,
+            "calibration_file": calib_file,
         }],
         output="screen",
     )
@@ -133,6 +139,11 @@ def generate_launch_description():
         parameters=[{
             "use_sim_time": use_sim_time,
             "max_linear_speed": max_speed,
+            "berm_rel_x_m": berm_rel_x,
+            "berm_rel_y_m": berm_rel_y,
+            "deadline_sec": deadline_sec,
+            "max_cycles": max_cycles,
+            "scan_for_aruco_lock": scan_for_aruco_lock,
         }],
         output="screen",
     )
@@ -145,6 +156,11 @@ def generate_launch_description():
             DeclareLaunchArgument("rviz", default_value="true"),
             DeclareLaunchArgument("use_ground_truth", default_value="false"),
             DeclareLaunchArgument("max_speed", default_value="0.62"),
+            DeclareLaunchArgument("berm_rel_x", default_value="1.00"),
+            DeclareLaunchArgument("berm_rel_y", default_value="4.25"),
+            DeclareLaunchArgument("deadline_sec", default_value="600.0"),
+            DeclareLaunchArgument("max_cycles", default_value="2"),
+            DeclareLaunchArgument("scan_for_aruco_lock", default_value="false"),
             set_ign_resource_path,
             set_ign_plugin_path,
             gz_sim,

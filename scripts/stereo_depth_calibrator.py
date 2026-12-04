@@ -55,8 +55,8 @@ def fit_ground_plane_ransac(
     if pts.shape[0] < 40:
         return np.array([0.0, 0.0, 1.0], dtype=np.float32), 0.0
 
-    # Candidate near-ground points (0.45 m .. 3.4 m ahead, within +/-0.14 m of nominal sand)
-    cand_mask = (pts[:, 0] > 0.45) & (pts[:, 0] < 3.40) & (np.abs(pts[:, 2]) < 0.14)
+    # Candidate near-ground points (0.40 m .. 3.20 m ahead, within +/-0.24 m of nominal sand for sloped dunes/berms)
+    cand_mask = (pts[:, 0] > 0.40) & (pts[:, 0] < 3.20) & (np.abs(pts[:, 2]) < 0.24)
     cand = pts[cand_mask]
     if cand.shape[0] < 35:
         return np.array([0.0, 0.0, 1.0], dtype=np.float32), 0.0
@@ -83,8 +83,8 @@ def fit_ground_plane_ransac(
         n = n / norm
         if n[2] < 0.0:
             n = -n
-        # Reject steep vertical rock faces (> 18 deg slope cannot be sand ground)
-        if n[2] < 0.95:
+        # Reject steep vertical rock faces (> 22 deg slope cannot be sand ground)
+        if n[2] < 0.925:
             continue
         d = -float(np.dot(n, p0))
         dist = np.abs(cand @ n + d)
@@ -263,11 +263,20 @@ class StereoDepthCalibratorNode(Node):
 
     def _on_imu(self, msg: Imu) -> None:
         q = msg.orientation
-        sinr_cosp = 2.0 * (q.w * q.x + q.y * q.z)
-        cosr_cosp = 1.0 - 2.0 * (q.x * q.x + q.y * q.y)
-        self.rover_roll = math.atan2(sinr_cosp, cosr_cosp)
-        sinp = max(-1.0, min(1.0, 2.0 * (q.w * q.y - q.z * q.x)))
-        self.rover_pitch = math.asin(sinp)
+        q_norm_sq = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w
+        if q_norm_sq > 0.25 and msg.orientation_covariance[0] >= 0.0:
+            sinr_cosp = 2.0 * (q.w * q.x + q.y * q.z)
+            cosr_cosp = 1.0 - 2.0 * (q.x * q.x + q.y * q.y)
+            self.rover_roll = math.atan2(sinr_cosp, cosr_cosp)
+            sinp = max(-1.0, min(1.0, 2.0 * (q.w * q.y - q.z * q.x)))
+            self.rover_pitch = math.asin(sinp)
+        else:
+            ax = float(msg.linear_acceleration.x)
+            ay = float(msg.linear_acceleration.y)
+            az = float(msg.linear_acceleration.z)
+            if 6.5 < math.sqrt(ax * ax + ay * ay + az * az) < 13.5:
+                self.rover_roll = 0.25 * math.atan2(ay, az) + 0.75 * self.rover_roll
+                self.rover_pitch = 0.25 * math.atan2(-ax, math.sqrt(ay * ay + az * az)) + 0.75 * self.rover_pitch
         self.rover_wz = float(msg.angular_velocity.z)
 
     def _on_left(self, msg: Image) -> None:
@@ -390,7 +399,8 @@ class StereoDepthCalibratorNode(Node):
         if not np.any(keep):
             return
         pts_xyz = np.stack([x_base[keep], y_base[keep], z_base[keep]], axis=-1).astype(np.float32)
-        pts_conf = conf_sub[keep]
+        range_weight = np.clip(np.exp(-np.square(z_cam[keep] / 3.2)), 0.20, 1.0).astype(np.float32)
+        pts_conf = (conf_sub[keep] * range_weight).astype(np.float32)
 
         # Dynamic RANSAC ground plane subtraction + temporal EMA smoothing
         n_est, d_est = fit_ground_plane_ransac(pts_xyz, self.rng, n_iters=25, inlier_thresh=0.032)
@@ -400,10 +410,11 @@ class StereoDepthCalibratorNode(Node):
 
         h_rel = pts_xyz @ self._plane_normal + self._plane_d
 
-        # Keep all obstacles (>+6.5cm) & craters (<-5.0cm), plus 1-in-6 ground points for log-odds clearing
-        is_non_ground = (h_rel > 0.065) | (h_rel < -0.050)
-        ground_idx = np.flatnonzero(~is_non_ground)[::6]
-        obs_idx = np.flatnonzero(is_non_ground)
+        # Keep obstacles (+6.5cm .. +48cm, excluding tall wall rails/gantry) & craters (<-4.2cm), plus 1-in-6 ground points
+        is_obstacle = ((h_rel > 0.065) & (h_rel <= 0.48)) | (h_rel < -0.042)
+        is_ground = (h_rel >= -0.042) & (h_rel <= 0.065)
+        ground_idx = np.flatnonzero(is_ground)[::6]
+        obs_idx = np.flatnonzero(is_obstacle)
         sel_idx = np.concatenate([obs_idx, ground_idx])
         if sel_idx.size == 0:
             return

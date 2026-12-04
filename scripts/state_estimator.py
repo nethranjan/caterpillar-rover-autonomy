@@ -17,13 +17,16 @@ Algorithm:
      Set `use_ground_truth:=false` (default) for real-world parity, or `true` for baseline tests.
 """
 
+import json
 import math
+import os
 from collections import deque
 from typing import Dict, Optional, Tuple
 
 import cv2
 import numpy as np
 import rclpy
+import yaml
 from cv_bridge import CvBridge
 from geometry_msgs.msg import TransformStamped
 from nav_msgs.msg import Odometry
@@ -34,6 +37,7 @@ try:
 except ImportError:
     RCLError = RuntimeError
 from sensor_msgs.msg import CameraInfo, Image, Imu
+from std_msgs.msg import Bool, Float32, String
 from tf2_ros import TransformBroadcaster
 
 
@@ -65,6 +69,7 @@ class StateEstimatorNode(Node):
         super().__init__("state_estimator")
 
         self.declare_parameter("use_ground_truth", False)
+        self.declare_parameter("calibration_file", "")
         self.declare_parameter("initial_world_x", 1.00)
         self.declare_parameter("initial_world_y", 3.25)
         self.declare_parameter("initial_world_yaw", 0.0)
@@ -74,9 +79,10 @@ class StateEstimatorNode(Node):
         self.declare_parameter("cam_pitch_rad", 0.22)
         self.declare_parameter("enable_stereo_vo", True)
         self.declare_parameter("enable_aruco", True)
+        self.declare_parameter("auto_aruco_lock", True)
         self.declare_parameter("aruco_marker_size_m", 0.195)  # Black inner square of 25cm bordered board
         self.declare_parameter("aruco_0_x", 0.006)
-        self.declare_parameter("aruco_0_y", 3.25)
+        self.declare_parameter("aruco_0_y", 2.00)
         self.declare_parameter("aruco_0_yaw", 0.0)
 
         self.use_gt = bool(self.get_parameter("use_ground_truth").value)
@@ -92,19 +98,30 @@ class StateEstimatorNode(Node):
         self.cam_pitch = float(self.get_parameter("cam_pitch_rad").value)
         self.enable_vo = bool(self.get_parameter("enable_stereo_vo").value)
         self.enable_aruco = bool(self.get_parameter("enable_aruco").value) and hasattr(cv2, "aruco")
+        self.auto_aruco_lock = bool(self.get_parameter("auto_aruco_lock").value)
         self.aruco_size = float(self.get_parameter("aruco_marker_size_m").value)
 
-        # Known arena ArUco markers: id -> (world_x, world_y, normal_yaw)
+        # Known Starting Zone ArUco markers (Page 12: strictly on Starting Zone West & North walls, <=60cm height)
+        # id -> (world_x, world_y, normal_yaw)
         self.aruco_map: Dict[int, Tuple[float, float, float]] = {
             0: (
                 float(self.get_parameter("aruco_0_x").value),
                 float(self.get_parameter("aruco_0_y").value),
                 float(self.get_parameter("aruco_0_yaw").value),
-            )
+            ),
+            1: (0.006, 2.85, 0.0),
+            2: (0.006, 3.70, 0.0),
+            3: (0.006, 4.50, 0.0),
+            4: (0.55, 4.994, -0.5 * math.pi),
+            5: (1.45, 4.994, -0.5 * math.pi),
         }
+        self.aruco_locked = False
+        self._aruco_candidates: deque = deque(maxlen=4)
 
         self.vx = 0.0
         self.wz = 0.0
+        self.w_enc = 0.0
+        self.slip_ratio = 0.0
         self.odom_pose: Optional[Tuple[float, float, float]] = None
         self.prev_odom: Optional[Tuple[float, float, float, float]] = None  # (t, ox, oy, oyaw)
 
@@ -115,17 +132,26 @@ class StateEstimatorNode(Node):
         self._bias_calibrated = False
 
         # Camera intrinsics & VO state
+        self.calib_file = str(self.get_parameter("calibration_file").value)
         self.bridge = CvBridge()
         self.fx = 534.5
         self.fy = 534.5
         self.cx = 640.0
         self.cy = 360.0
+        self.is_calibrated = False
+        self.dist_coeffs: Optional[np.ndarray] = None
+        self._load_calibration_yaml()
         self.img_buf: deque = deque(maxlen=6)
         self.depth_buf: deque = deque(maxlen=6)
         self.prev_vo_t: Optional[float] = None
         self.prev_vo_gray: Optional[np.ndarray] = None
         self.prev_vo_depth: Optional[np.ndarray] = None
         self.last_aruco_t: float = -1.0
+        self.last_odom_rx_t: Optional[float] = None
+        self.last_imu_rx_t: Optional[float] = None
+        self.last_stereo_rx_t: Optional[float] = None
+        self.vo_updates = 0
+        self._health_tick = 0
 
         if self.enable_aruco:
             self.aruco_dict = cv2.aruco.Dictionary_get(cv2.aruco.DICT_4X4_50)
@@ -133,6 +159,9 @@ class StateEstimatorNode(Node):
 
         self.tf_broadcaster = TransformBroadcaster(self)
         self.odom_pub = self.create_publisher(Odometry, "odometry/filtered", 20)
+        self.aruco_lock_pub = self.create_publisher(Bool, "localization/aruco_locked", 5)
+        self.slip_pub = self.create_publisher(Float32, "localization/slip_ratio", 10)
+        self.health_pub = self.create_publisher(String, "localization/health", 5)
 
         if self.use_gt:
             self.create_subscription(Odometry, "ground_truth/odom", self._on_gt_odom, 20)
@@ -148,12 +177,39 @@ class StateEstimatorNode(Node):
             f"StateEstimator initialized ({mode}, start=({self.x:.2f}, {self.y:.2f}, {self.yaw:.2f}))"
         )
 
+    def _load_calibration_yaml(self) -> None:
+        if not self.calib_file or not os.path.exists(self.calib_file):
+            return
+        try:
+            with open(self.calib_file, "r") as f:
+                cfg = yaml.safe_load(f)
+            if not cfg or not cfg.get("is_calibrated", False):
+                return
+            k_blk = cfg["camera_matrix_left"]
+            d_blk = cfg["distortion_coefficients_left"]
+            K1 = np.array(k_blk["data"], dtype=np.float64).reshape(k_blk["rows"], k_blk["cols"])
+            D1 = np.array(d_blk["data"], dtype=np.float64).reshape(-1, 1)
+            self.fx = float(K1[0, 0])
+            self.fy = float(K1[1, 1])
+            self.cx = float(K1[0, 2])
+            self.cy = float(K1[1, 2])
+            self.dist_coeffs = D1
+            self.is_calibrated = True
+            self.get_logger().info(
+                f"StateEstimator loaded calibrated K1/D1 from YAML (fx={self.fx:.1f}, cx={self.cx:.1f})"
+            )
+        except Exception as exc:
+            self.get_logger().warn(f"Failed loading calibration YAML in StateEstimator ({exc}); using pinhole.")
+
+    def _now_sec(self) -> float:
+        return self.get_clock().now().nanoseconds * 1e-9
+
     @staticmethod
     def _stamp_sec(stamp) -> float:
         return float(stamp.sec) + 1e-9 * float(stamp.nanosec)
 
     def _on_info(self, msg: CameraInfo) -> None:
-        if msg.k[0] > 1.0:
+        if not self.is_calibrated and msg.k[0] > 1.0:
             self.fx = float(msg.k[0])
             self.fy = float(msg.k[4])
             self.cx = float(msg.k[2])
@@ -172,16 +228,43 @@ class StateEstimatorNode(Node):
 
     def _on_imu(self, msg: Imu) -> None:
         t = self._stamp_sec(msg.header.stamp)
+        self.last_imu_rx_t = t if t > 0.0 else self._now_sec()
         q = msg.orientation
-        _, self.pitch, self.roll = yaw_pitch_roll_from_quat(q.x, q.y, q.z, q.w)
+        q_norm_sq = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w
+        dt_imu = (t - self.prev_imu_t) if self.prev_imu_t is not None else 0.0
+        has_valid_dt = 0.0 < dt_imu < 0.25
+        if q_norm_sq > 0.25 and msg.orientation_covariance[0] >= 0.0:
+            _, self.pitch, self.roll = yaw_pitch_roll_from_quat(q.x, q.y, q.z, q.w)
+        else:
+            # Complementary gyro + accel roll/pitch fallback for raw hardware IMUs without quaternion fusion
+            ax = float(msg.linear_acceleration.x)
+            ay = float(msg.linear_acceleration.y)
+            az = float(msg.linear_acceleration.z)
+            g_norm = math.sqrt(ax * ax + ay * ay + az * az)
+            if has_valid_dt:
+                roll_g = self.roll + float(msg.angular_velocity.x) * dt_imu
+                pitch_g = self.pitch + float(msg.angular_velocity.y) * dt_imu
+            else:
+                roll_g, pitch_g = self.roll, self.pitch
+            if 6.5 < g_norm < 13.5:
+                roll_acc = math.atan2(ay, az)
+                pitch_acc = math.atan2(-ax, math.sqrt(ay * ay + az * az))
+                alpha = 0.96 if has_valid_dt else 0.0
+                self.roll = alpha * roll_g + (1.0 - alpha) * roll_acc
+                self.pitch = alpha * pitch_g + (1.0 - alpha) * pitch_acc
+            else:
+                self.roll, self.pitch = roll_g, pitch_g
         wz_raw = float(msg.angular_velocity.z)
 
         if not self._bias_calibrated and abs(self.vx) < 0.015 and abs(wz_raw) < 0.05:
             self._bias_samples.append(wz_raw)
-            if len(self._bias_samples) >= 35:
+            if len(self._bias_samples) >= 20:
                 self.gyro_bias_z = float(np.mean(self._bias_samples))
                 self._bias_calibrated = True
                 self.get_logger().info(f"IMU gyro Z bias calibrated: {self.gyro_bias_z:+.5f} rad/s")
+        elif self._bias_calibrated and abs(self.vx) < 0.008 and abs(wz_raw - self.gyro_bias_z) < 0.035:
+            # Slow thermal-drift bias tracking whenever rover rests stationary (e.g. during berm dumps)
+            self.gyro_bias_z = 0.992 * self.gyro_bias_z + 0.008 * wz_raw
 
         if self.use_gt:
             return
@@ -199,6 +282,7 @@ class StateEstimatorNode(Node):
 
     def _on_wheel_odom(self, msg: Odometry) -> None:
         t = self._stamp_sec(msg.header.stamp)
+        self.last_odom_rx_t = t if t > 0.0 else self._now_sec()
         p = msg.pose.pose.position
         q = msg.pose.pose.orientation
         oyaw, _, _ = yaw_pitch_roll_from_quat(q.x, q.y, q.z, q.w)
@@ -210,6 +294,7 @@ class StateEstimatorNode(Node):
 
         v_enc = float(msg.twist.twist.linear.x)
         w_enc = float(msg.twist.twist.angular.z)
+        self.w_enc = w_enc
 
         if self.prev_odom is not None:
             t0, ox0, oy0, oyaw0 = self.prev_odom
@@ -223,6 +308,8 @@ class StateEstimatorNode(Node):
                 # Detect skid-steer sand slip by comparing encoder yaw rate vs IMU gyro
                 slip_err = abs(w_enc - self.wz)
                 slip_weight = 0.55 if slip_err > 0.25 else 1.0
+                ang_slip = max(0.0, min(1.0, slip_err / max(0.35, abs(self.wz) + 0.35)))
+                self.slip_ratio = 0.85 * self.slip_ratio + 0.15 * ang_slip
 
                 # Propagate in world frame using IMU-fused heading (immune to wheel yaw drift!)
                 self.x += slip_weight * ds_wheel * math.cos(self.yaw)
@@ -235,6 +322,7 @@ class StateEstimatorNode(Node):
         if self.use_gt:
             return
         t = self._stamp_sec(msg.header.stamp)
+        self.last_stereo_rx_t = t if t > 0.0 else self._now_sec()
         gray = self.bridge.imgmsg_to_cv2(msg, desired_encoding="mono8")
         self.img_buf.append((t, gray))
         if self.enable_aruco and (t - self.last_aruco_t) > 0.25:
@@ -247,6 +335,7 @@ class StateEstimatorNode(Node):
         if self.use_gt or not self.enable_vo:
             return
         t = self._stamp_sec(msg.header.stamp)
+        self.last_stereo_rx_t = t if t > 0.0 else self._now_sec()
         depth_mm = self.bridge.imgmsg_to_cv2(msg, desired_encoding="16UC1")
         self.depth_buf.append((t, depth_mm))
         self._try_stereo_vo()
@@ -321,24 +410,46 @@ class StateEstimatorNode(Node):
             self.prev_vo_depth = depth_mm
             return
 
+        # Filter out features on/near arena perimeter walls or above boulder height (Page 7 Autonomy Rule 3)
+        x_opt_f = (p0[valid_z, 0] - cx) * zs[valid_z] / fx
+        y_opt_f = (p0[valid_z, 1] - cy) * zs[valid_z] / fy
+        z_opt_f = zs[valid_z]
+        cp_f, sp_f = math.cos(self.cam_pitch + self.pitch), math.sin(self.cam_pitch + self.pitch)
+        x_base_f = self.cam_x + cp_f * z_opt_f + sp_f * (-y_opt_f)
+        y_base_f = self.cam_y + (-x_opt_f)
+        z_base_f = self.cam_z - sp_f * z_opt_f + cp_f * (-y_opt_f)
+        cy_w, sy_w = math.cos(self.yaw), math.sin(self.yaw)
+        wx_f = self.x + cy_w * x_base_f - sy_w * y_base_f
+        wy_f = self.y + sy_w * x_base_f + cy_w * y_base_f
+        offworld_keep = (
+            (z_base_f < 0.45)
+            & (wx_f > 0.35) & (wx_f < 8.65)
+            & (wy_f > 0.35) & (wy_f < 4.65)
+        )
+        if int(np.count_nonzero(offworld_keep)) < 12:
+            self.prev_vo_t = t_d
+            self.prev_vo_gray = gray_s
+            self.prev_vo_depth = depth_mm
+            return
+
         obj_pts = np.stack([
-            (p0[valid_z, 0] - cx) * zs[valid_z] / fx,
-            (p0[valid_z, 1] - cy) * zs[valid_z] / fy,
-            zs[valid_z],
+            x_opt_f[offworld_keep],
+            y_opt_f[offworld_keep],
+            z_opt_f[offworld_keep],
         ], axis=-1).astype(np.float64)
-        img_pts = p1[valid_z].astype(np.float64)
+        img_pts = p1[valid_z][offworld_keep].astype(np.float64)
 
         ok, rvec, tvec, inliers = cv2.solvePnPRansac(
-            obj_pts, img_pts, K_s, None, iterationsCount=40, reprojectionError=2.5, confidence=0.98
+            obj_pts, img_pts, K_s, self.dist_coeffs, iterationsCount=40, reprojectionError=2.5, confidence=0.98
         )
         if ok and inliers is not None and len(inliers) >= 12:
             R_rel, _ = cv2.Rodrigues(rvec)
             t_cam = -R_rel.T @ tvec.reshape(3)
-            # Optical -> camera link -> base_footprint
+            # Optical -> camera link -> base_footprint (using IMU pitch-compensated tilt)
             dx_link = float(t_cam[2])
             dy_link = float(-t_cam[0])
             dz_link = float(-t_cam[1])
-            cp, sp = math.cos(self.cam_pitch), math.sin(self.cam_pitch)
+            cp, sp = math.cos(self.cam_pitch + self.pitch), math.sin(self.cam_pitch + self.pitch)
             dx_cam_base = cp * dx_link + sp * dz_link
             dy_cam_base = dy_link
 
@@ -355,12 +466,25 @@ class StateEstimatorNode(Node):
 
             step_dist = math.hypot(dx_base, dy_base)
             if step_dist < 0.45 and abs(dyaw_vo) < 0.45:
-                # Blend forward VO displacement smoothly against wheel+IMU prediction
+                # Blend forward VO displacement against wheel+IMU prediction; boost VO under wheelspin
                 ds_vo = dx_base
                 ds_wheel_pred = self.vx * dt
-                corr = 0.28 * (ds_vo - ds_wheel_pred)
+                discrepancy = abs(ds_vo - ds_wheel_pred)
+                vo_gain = 0.72 if discrepancy > max(0.02, 0.08 * dt) else 0.28
+                corr = vo_gain * (ds_vo - ds_wheel_pred)
                 self.x += corr * math.cos(self.yaw)
                 self.y += corr * math.sin(self.yaw)
+                self.vo_updates += 1
+
+                # Longitudinal wheelspin slip estimator: compare wheel speed vs metric VO ground speed
+                v_vo = ds_vo / dt
+                long_slip = (
+                    max(0.0, min(1.0, (abs(self.vx) - abs(v_vo)) / max(0.10, abs(self.vx))))
+                    if abs(self.vx) > 0.06
+                    else 0.0
+                )
+                ang_slip = max(0.0, min(1.0, abs(self.w_enc - self.wz) / max(0.35, abs(self.wz) + 0.35)))
+                self.slip_ratio = 0.45 * max(long_slip, ang_slip) + 0.55 * self.slip_ratio
 
         self.prev_vo_t = t_d
         self.prev_vo_gray = gray_s
@@ -382,7 +506,7 @@ class StateEstimatorNode(Node):
         for idx, mid in enumerate(ids.flatten()):
             if int(mid) not in self.aruco_map:
                 continue
-            ok, rvec, tvec = cv2.solvePnP(obj_corners, corners[idx][0].astype(np.float64), K, None)
+            ok, rvec, tvec = cv2.solvePnP(obj_corners, corners[idx][0].astype(np.float64), K, self.dist_coeffs)
             if not ok:
                 continue
             dist = float(np.linalg.norm(tvec))
@@ -410,6 +534,22 @@ class StateEstimatorNode(Node):
             est_x = cam_wx - (cyaw * self.cam_x - syaw * self.cam_y)
             est_y = cam_wy - (syaw * self.cam_x + cyaw * self.cam_y)
 
+            # Initial Starting-Zone localization lock (supports randomized start pose/heading per Page 3/6/8)
+            if self.auto_aruco_lock and not self.aruco_locked and 0.15 < est_x < 2.05 and 1.45 < est_y < 4.85:
+                self._aruco_candidates.append((est_x, est_y, cam_wyaw))
+                if len(self._aruco_candidates) >= 2:
+                    px0, py0, pyaw0 = self._aruco_candidates[-2]
+                    if math.hypot(est_x - px0, est_y - py0) < 0.25 and abs(normalize_angle(cam_wyaw - pyaw0)) < 0.20:
+                        self.x = 0.5 * (px0 + est_x)
+                        self.y = 0.5 * (py0 + est_y)
+                        self.yaw = normalize_angle(pyaw0 + 0.5 * normalize_angle(cam_wyaw - pyaw0))
+                        self.aruco_locked = True
+                        self.get_logger().info(
+                            f"Starting-Zone ArUco ID={int(mid)} localization locked at "
+                            f"({self.x:.2f}, {self.y:.2f}, yaw={math.degrees(self.yaw):.1f}deg)"
+                        )
+                        continue
+
             # Gate outliers (>1.5 m from filter estimate) and apply smooth update
             if math.hypot(est_x - self.x, est_y - self.y) < 1.50:
                 self.x = 0.70 * self.x + 0.30 * est_x
@@ -417,6 +557,7 @@ class StateEstimatorNode(Node):
                 dyaw = normalize_angle(cam_wyaw - self.yaw)
                 if abs(dyaw) < 0.45:
                     self.yaw = normalize_angle(self.yaw + 0.30 * dyaw)
+                self.aruco_locked = True
 
     def _publish_state(self) -> None:
         now_msg = self.get_clock().now().to_msg()
@@ -436,6 +577,30 @@ class StateEstimatorNode(Node):
         odom.twist.twist.linear.x = self.vx
         odom.twist.twist.angular.z = self.wz
         self.odom_pub.publish(odom)
+
+        lock_msg = Bool()
+        lock_msg.data = bool(self.aruco_locked or self.use_gt)
+        self.aruco_lock_pub.publish(lock_msg)
+
+        slip_msg = Float32()
+        slip_msg.data = float(self.slip_ratio)
+        self.slip_pub.publish(slip_msg)
+
+        self._health_tick += 1
+        if self._health_tick % 5 == 0:
+            now_s = float(now_msg.sec) + 1e-9 * float(now_msg.nanosec)
+            h_msg = String()
+            h_msg.data = json.dumps({
+                "odom_age_s": round(now_s - self.last_odom_rx_t, 3) if self.last_odom_rx_t is not None else -1.0,
+                "imu_age_s": round(now_s - self.last_imu_rx_t, 3) if self.last_imu_rx_t is not None else -1.0,
+                "stereo_age_s": round(now_s - self.last_stereo_rx_t, 3) if self.last_stereo_rx_t is not None else -1.0,
+                "gyro_bias_calibrated": bool(self._bias_calibrated),
+                "aruco_locked": bool(self.aruco_locked or self.use_gt),
+                "vo_updates": int(self.vo_updates),
+                "slip_ratio": round(float(self.slip_ratio), 3),
+                "is_calibrated": bool(self.is_calibrated),
+            })
+            self.health_pub.publish(h_msg)
 
         # Broadcast world -> odom transform so world -> odom -> base_footprint stays continuous
         if self.odom_pose is not None:

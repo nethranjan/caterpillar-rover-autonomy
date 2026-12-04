@@ -152,6 +152,9 @@ class ObstacleGapMapperNode(Node):
         cy, sy = math.cos(ryaw), math.sin(ryaw)
         wx = rx + cy * bx - sy * by
         wy = ry + sy * bx + cy * by
+        # Note: Autonomy sensors MUST NOT map or use arena walls (Page 7 Autonomy Rule 3).
+        # Perimeter hits near/on walls are excluded from log-odds & gap perception;
+        # `enforce_arena_bounds` only enforces the known 9m x 5m operational geofence.
         if self.enforce_bounds and not (0.35 < wx < 8.65 and 0.35 < wy < 4.65):
             return
         ix = int(wx / self.RES_M)
@@ -213,7 +216,7 @@ class ObstacleGapMapperNode(Node):
         # Downweight updates slightly during very fast spins to prevent blur
         turn_scale = 0.55 if abs(wz_at_t) > 0.70 else 1.0
 
-        is_obs = (wh > 0.065) | (wh < -0.050)
+        is_obs = (wh > 0.065) | (wh < -0.042)
         if np.any(is_obs):
             np.add.at(self.log_odds, (iy[is_obs], ix[is_obs]), 0.85 * turn_scale * wconf[is_obs])
             # EMA elevation update for occupied hits
@@ -225,9 +228,12 @@ class ObstacleGapMapperNode(Node):
         is_gnd = ~is_obs
         if np.any(is_gnd):
             np.add.at(self.log_odds, (iy[is_gnd], ix[is_gnd]), -0.45 * turn_scale * wconf[is_gnd])
-            self.ema_z[iy[is_gnd], ix[is_gnd]] *= 0.80
+            self.ema_z[iy[is_gnd], ix[is_gnd]] = (
+                0.25 * wh[is_gnd] + 0.75 * self.ema_z[iy[is_gnd], ix[is_gnd]]
+            )
 
         np.clip(self.log_odds, -4.0, 6.0, out=self.log_odds)
+        self.hit_count[self.log_odds <= 0.20] = 0
 
     def _cluster_obstacles(self) -> Tuple[List[dict], np.ndarray]:
         """C++ OpenCV connectedComponentsWithStats clustering (< 0.1 ms)."""
@@ -281,6 +287,7 @@ class ObstacleGapMapperNode(Node):
 
         # Explicitly seal any rock pair narrower than MIN_PASS_WIDTH (0.680 m)
         min_gap_m = 2.0 * (self.ROVER_HALF_W + self.SIDE_CLEARANCE)
+        seal_thickness = max(3, int(math.ceil(0.25 / self.RES_M)))
         hard_u8 = hard_mask.astype(np.uint8)
         for i in range(len(clusters)):
             for j in range(i + 1, len(clusters)):
@@ -291,14 +298,30 @@ class ObstacleGapMapperNode(Node):
                     ay_i = int(np.clip(a["y"] / self.RES_M, 0, self.ny - 1))
                     bx_i = int(np.clip(b["x"] / self.RES_M, 0, self.nx - 1))
                     by_i = int(np.clip(b["y"] / self.RES_M, 0, self.ny - 1))
-                    cv2.line(hard_u8, (ax_i, ay_i), (bx_i, by_i), 1, thickness=3)
+                    cv2.line(hard_u8, (ax_i, ay_i), (bx_i, by_i), 1, thickness=seal_thickness)
         hard_mask = hard_u8 > 0
 
-        # C++ Euclidean Distance Transform (ESDF) on free cells -> smooth centering potential
+        # C++ Euclidean Distance Transform (ESDF) on free cells -> smooth centering potential (0..78)
         free_u8 = (~hard_mask).astype(np.uint8)
         dist_m = cv2.distanceTransform(free_u8, cv2.DIST_L2, 3) * self.RES_M
-        # Clearance cost decays smoothly from 80 (at obstacle edge) -> 0 (at >= 0.45 m clearance)
-        soft_cost = np.clip((0.45 - dist_m) / 0.45, 0.0, 1.0) * 80.0
+        esdf_cost = np.clip((0.45 - dist_m) / 0.45, 0.0, 1.0) * 78.0
+
+        # 2.5D Traversability slope/roughness penalty (0..22) on observed free cells
+        gx = cv2.Sobel(self.ema_z, cv2.CV_32F, 1, 0, ksize=3) / (8.0 * self.RES_M)
+        gy = cv2.Sobel(self.ema_z, cv2.CV_32F, 0, 1, ksize=3) / (8.0 * self.RES_M)
+        slope_mag = np.hypot(gx, gy)
+        observed = (self.log_odds < -0.10) | (self.hit_count > 0)
+        trav_penalty = np.where(
+            observed,
+            np.clip(
+                np.clip((slope_mag - 0.12) / 0.35, 0.0, 1.0) * 14.0
+                + np.clip((np.abs(self.ema_z) - 0.025) / 0.04, 0.0, 1.0) * 8.0,
+                0.0,
+                22.0,
+            ),
+            0.0,
+        )
+        soft_cost = np.clip(esdf_cost + trav_penalty, 0.0, 94.0)
         grid_vals = np.round(soft_cost).astype(np.int8)
         grid_vals[hard_mask] = 100
 
@@ -355,7 +378,7 @@ class ObstacleGapMapperNode(Node):
         forward_obs.sort(key=lambda c: c["ly"])
 
         gaps = []
-        # Inter-obstacle gaps for spatially close obstacles (not pairing unrelated far rocks)
+        # Inter-obstacle gaps only (Page 7 Autonomy Rule 3: never use arena walls for gap sensing/navigation)
         for i in range(len(forward_obs) - 1):
             a = forward_obs[i]
             b = forward_obs[i + 1]
@@ -375,39 +398,6 @@ class ObstacleGapMapperNode(Node):
                 "rock_b": {"x": b["x"], "y": b["y"], "dist_m": b["dist_m"]},
                 "support_hits": min(a["hits"], b["hits"]),
             })
-
-        # Also extract wide corridor passages between outermost rocks and arena wall margins
-        if len(forward_obs) >= 1:
-            low = forward_obs[0]
-            w_south = max(0.0, (low["y"] - low["radius"]) - 0.30)
-            if w_south >= 0.72:
-                gy = 0.5 * (0.30 + (low["y"] - low["radius"]))
-                gx = low["x"]
-                gaps.append({
-                    "spatial_key": f"wall_s_{int(round(gx * 2.0))}_{int(round(gy * 2.0))}",
-                    "gx": gx,
-                    "gy": gy,
-                    "dist_m": math.hypot(gx - rx, gy - ry),
-                    "gap_width_m": w_south,
-                    "rock_a": {"x": low["x"], "y": low["y"], "dist_m": low["dist_m"]},
-                    "rock_b": None,
-                    "support_hits": low["hits"],
-                })
-            high = forward_obs[-1]
-            w_north = max(0.0, 4.70 - (high["y"] + high["radius"]))
-            if w_north >= 0.72:
-                gy = 0.5 * (4.70 + (high["y"] + high["radius"]))
-                gx = high["x"]
-                gaps.append({
-                    "spatial_key": f"wall_n_{int(round(gx * 2.0))}_{int(round(gy * 2.0))}",
-                    "gx": gx,
-                    "gy": gy,
-                    "dist_m": math.hypot(gx - rx, gy - ry),
-                    "gap_width_m": w_north,
-                    "rock_a": {"x": high["x"], "y": high["y"], "dist_m": high["dist_m"]},
-                    "rock_b": None,
-                    "support_hits": high["hits"],
-                })
 
         payload = {
             "rover": {"x": rx, "y": ry, "yaw": ryaw, "pitch": self.rover_pitch},

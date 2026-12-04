@@ -6,8 +6,8 @@
 <sdf version="1.8">
   <world name="caterpillar_arena">
 
-    <physics name="2ms" type="ignored">
-      <max_step_size>0.002</max_step_size>
+    <physics name="4ms" type="ignored">
+      <max_step_size>0.004</max_step_size>
       <real_time_factor>1.0</real_time_factor>
     </physics>
 
@@ -97,7 +97,7 @@
       <link name="link">
         <collision name="collision">
           <geometry><mesh><uri>../models/caterpillar_arena/meshes/sand_terrain.stl</uri></mesh></geometry>
-          <surface><friction><ode><mu>0.82</mu><mu2>0.82</mu2></ode></friction><contact><ode><kp>80000</kp><kd>400</kd><min_depth>0.002</min_depth></ode></contact></surface>
+          <surface><friction><ode><mu>0.82</mu><mu2>0.52</mu2></ode></friction><contact><ode><kp>80000</kp><kd>400</kd><min_depth>0.002</min_depth></ode></contact></surface>
         </collision>
         <visual name="visual">
           <geometry><mesh><uri>../models/caterpillar_arena/meshes/sand_terrain.obj</uri></mesh></geometry>
@@ -182,17 +182,59 @@
       </link>
     </model>
 
-    <!-- Competition Props: Starting Zone ArUco Marker (25cm x 25cm, <=60cm height per Page 12) + Overhead Light Truss -->
+    <!-- Competition Props: Starting Zone ArUco Markers (6x 25cm x 25cm, <=60cm height, West & North Starting Zone walls only per Page 12) + Overhead Light Truss -->
     <model name="arena_props">
       <static>true</static>
       <link name="props_link">
-        <!-- 25cm x 25cm ArUco Fiducial Marker on West Starting Zone Wall -->
-        <visual name="starting_aruco_board">
-          <pose>0.006 3.25 0.58 0 0 0</pose>
+        <!-- 25cm x 25cm ArUco Fiducial Markers on West Starting Zone Wall (x=0.006, y in [1.5, 5.0]) -->
+        <visual name="starting_aruco_0">
+          <pose>0.006 2.00 0.47 0 0 0</pose>
           <geometry><box><size>0.012 0.25 0.25</size></box></geometry>
           <material>
             <ambient>0.95 0.95 0.95 1</ambient><diffuse>1 1 1 1</diffuse>
-            <pbr><metal><albedo_map>../models/caterpillar_arena/materials/textures/aruco_marker.png</albedo_map></metal></pbr>
+            <pbr><metal><albedo_map>../models/caterpillar_arena/materials/textures/aruco_marker_0.png</albedo_map></metal></pbr>
+          </material>
+        </visual>
+        <visual name="starting_aruco_1">
+          <pose>0.006 2.85 0.47 0 0 0</pose>
+          <geometry><box><size>0.012 0.25 0.25</size></box></geometry>
+          <material>
+            <ambient>0.95 0.95 0.95 1</ambient><diffuse>1 1 1 1</diffuse>
+            <pbr><metal><albedo_map>../models/caterpillar_arena/materials/textures/aruco_marker_1.png</albedo_map></metal></pbr>
+          </material>
+        </visual>
+        <visual name="starting_aruco_2">
+          <pose>0.006 3.70 0.47 0 0 0</pose>
+          <geometry><box><size>0.012 0.25 0.25</size></box></geometry>
+          <material>
+            <ambient>0.95 0.95 0.95 1</ambient><diffuse>1 1 1 1</diffuse>
+            <pbr><metal><albedo_map>../models/caterpillar_arena/materials/textures/aruco_marker_2.png</albedo_map></metal></pbr>
+          </material>
+        </visual>
+        <visual name="starting_aruco_3">
+          <pose>0.006 4.50 0.47 0 0 0</pose>
+          <geometry><box><size>0.012 0.25 0.25</size></box></geometry>
+          <material>
+            <ambient>0.95 0.95 0.95 1</ambient><diffuse>1 1 1 1</diffuse>
+            <pbr><metal><albedo_map>../models/caterpillar_arena/materials/textures/aruco_marker_3.png</albedo_map></metal></pbr>
+          </material>
+        </visual>
+
+        <!-- 25cm x 25cm ArUco Fiducial Markers on North Starting Zone Wall (y=4.994, x in [0.0, 2.0]) -->
+        <visual name="starting_aruco_4">
+          <pose>0.55 4.994 0.47 0 0 -1.5708</pose>
+          <geometry><box><size>0.012 0.25 0.25</size></box></geometry>
+          <material>
+            <ambient>0.95 0.95 0.95 1</ambient><diffuse>1 1 1 1</diffuse>
+            <pbr><metal><albedo_map>../models/caterpillar_arena/materials/textures/aruco_marker_4.png</albedo_map></metal></pbr>
+          </material>
+        </visual>
+        <visual name="starting_aruco_5">
+          <pose>1.45 4.994 0.47 0 0 -1.5708</pose>
+          <geometry><box><size>0.012 0.25 0.25</size></box></geometry>
+          <material>
+            <ambient>0.95 0.95 0.95 1</ambient><diffuse>1 1 1 1</diffuse>
+            <pbr><metal><albedo_map>../models/caterpillar_arena/materials/textures/aruco_marker_5.png</albedo_map></metal></pbr>
           </material>
         </visual>
 
@@ -509,6 +551,12 @@
             <geometry><box><size>0.036 0.072 0.002</size></box></geometry>
             <material><ambient>0.05 0.65 0.88 1</ambient><diffuse>0.08 0.80 0.98 1</diffuse><emissive>0.05 0.45 0.70 1</emissive></material>
           </visual>
+
+          <!-- Navigation Protocol #1 (Page 7): 3 Visual Orientation Arrows (Arrow 1 Length, Arrow 2 Width, Arrow 3 Forward) -->
+          <visual name="nav_arrow_1_length"><pose>-0.100 0.040 0.181 0 0 0</pose><geometry><box><size>0.140 0.010 0.002</size></box></geometry><material><ambient>0.9 0.9 0.9 1</ambient><diffuse>0.98 0.98 0.98 1</diffuse></material></visual>
+          <visual name="nav_arrow_2_width"><pose>-0.180 0.000 0.181 0 0 0</pose><geometry><box><size>0.010 0.140 0.002</size></box></geometry><material><ambient>0.9 0.9 0.9 1</ambient><diffuse>0.98 0.98 0.98 1</diffuse></material></visual>
+          <visual name="nav_arrow_3_fwd_shaft"><pose>-0.040 0.000 0.182 0 0 0</pose><geometry><box><size>0.110 0.016 0.003</size></box></geometry><material><ambient>0.10 0.75 0.25 1</ambient><diffuse>0.15 0.90 0.30 1</diffuse></material></visual>
+          <visual name="nav_arrow_3_fwd_head"><pose>0.025 0.000 0.182 0 0 0.7854</pose><geometry><box><size>0.030 0.030 0.003</size></box></geometry><material><ambient>0.10 0.75 0.25 1</ambient><diffuse>0.15 0.90 0.30 1</diffuse></material></visual>
     
           <!-- Front Stereo Pair: 2x Waveshare OV9281 on elevated bridge (150mm baseline: +/-0.075m, z=0.495m) -->
           <visual name="ov9281_left_pcb">
@@ -599,48 +647,48 @@
         <link name="front_left_wheel">
           <pose>0.200 0.285 0.100 0 0 0</pose>
           <inertial><pose>0 0 0 1.5708 0 0</pose><mass>1.5</mass><inertia><ixx>0.0042</ixx><iyy>0.0042</iyy><izz>0.0075</izz></inertia></inertial>
-          <collision name="col"><pose>0 0 0 1.5708 0 0</pose><geometry><cylinder><radius>0.100</radius><length>0.060</length></cylinder></geometry><surface><friction><ode><mu>0.82</mu><mu2>0.82</mu2></ode></friction><contact><ode><kp>80000</kp><kd>400</kd><min_depth>0.002</min_depth></ode></contact></surface></collision>
+          <collision name="col"><pose>0 0 0 1.5708 0 0</pose><geometry><cylinder><radius>0.100</radius><length>0.060</length></cylinder></geometry><surface><friction><ode><mu>0.82</mu><mu2>0.52</mu2></ode></friction><contact><ode><kp>80000</kp><kd>400</kd><min_depth>0.002</min_depth></ode></contact></surface></collision>
           <visual name="vis"><geometry><mesh><uri>../models/caterpillar_rover/meshes/cage_wheel.obj</uri></mesh></geometry><material><ambient>0.18 0.20 0.24 1</ambient><diffuse>0.26 0.28 0.32 1</diffuse><pbr><metal><metalness>0.8</metalness><roughness>0.35</roughness></metal></pbr></material></visual>
         </link>
         <joint name="front_left_wheel_joint" type="revolute">
           <parent>base_link</parent><child>front_left_wheel</child>
-          <axis><xyz>0 1 0</xyz><limit><lower>-1e16</lower><upper>1e16</upper><effort>9.81</effort><velocity>11.50</velocity></limit><dynamics><damping>0.04</damping><friction>0.03</friction></dynamics></axis>
+          <axis><xyz>0 1 0</xyz><limit><lower>-1e16</lower><upper>1e16</upper><effort>9.81</effort><velocity>7.20</velocity></limit><dynamics><damping>0.04</damping><friction>0.03</friction></dynamics></axis>
         </joint>
     
         <link name="front_right_wheel">
           <pose>0.200 -0.285 0.100 0 0 0</pose>
           <inertial><pose>0 0 0 1.5708 0 0</pose><mass>1.5</mass><inertia><ixx>0.0042</ixx><iyy>0.0042</iyy><izz>0.0075</izz></inertia></inertial>
-          <collision name="col"><pose>0 0 0 1.5708 0 0</pose><geometry><cylinder><radius>0.100</radius><length>0.060</length></cylinder></geometry><surface><friction><ode><mu>0.82</mu><mu2>0.82</mu2></ode></friction><contact><ode><kp>80000</kp><kd>400</kd><min_depth>0.002</min_depth></ode></contact></surface></collision>
+          <collision name="col"><pose>0 0 0 1.5708 0 0</pose><geometry><cylinder><radius>0.100</radius><length>0.060</length></cylinder></geometry><surface><friction><ode><mu>0.82</mu><mu2>0.52</mu2></ode></friction><contact><ode><kp>80000</kp><kd>400</kd><min_depth>0.002</min_depth></ode></contact></surface></collision>
           <visual name="vis"><geometry><mesh><uri>../models/caterpillar_rover/meshes/cage_wheel.obj</uri></mesh></geometry><material><ambient>0.18 0.20 0.24 1</ambient><diffuse>0.26 0.28 0.32 1</diffuse><pbr><metal><metalness>0.8</metalness><roughness>0.35</roughness></metal></pbr></material></visual>
         </link>
         <joint name="front_right_wheel_joint" type="revolute">
           <parent>base_link</parent><child>front_right_wheel</child>
-          <axis><xyz>0 1 0</xyz><limit><lower>-1e16</lower><upper>1e16</upper><effort>9.81</effort><velocity>11.50</velocity></limit><dynamics><damping>0.04</damping><friction>0.03</friction></dynamics></axis>
+          <axis><xyz>0 1 0</xyz><limit><lower>-1e16</lower><upper>1e16</upper><effort>9.81</effort><velocity>7.20</velocity></limit><dynamics><damping>0.04</damping><friction>0.03</friction></dynamics></axis>
         </joint>
     
         <link name="rear_left_wheel">
           <pose>-0.200 0.285 0.100 0 0 0</pose>
           <inertial><pose>0 0 0 1.5708 0 0</pose><mass>1.5</mass><inertia><ixx>0.0042</ixx><iyy>0.0042</iyy><izz>0.0075</izz></inertia></inertial>
-          <collision name="col"><pose>0 0 0 1.5708 0 0</pose><geometry><cylinder><radius>0.100</radius><length>0.060</length></cylinder></geometry><surface><friction><ode><mu>0.82</mu><mu2>0.82</mu2></ode></friction><contact><ode><kp>80000</kp><kd>400</kd><min_depth>0.002</min_depth></ode></contact></surface></collision>
+          <collision name="col"><pose>0 0 0 1.5708 0 0</pose><geometry><cylinder><radius>0.100</radius><length>0.060</length></cylinder></geometry><surface><friction><ode><mu>0.82</mu><mu2>0.52</mu2></ode></friction><contact><ode><kp>80000</kp><kd>400</kd><min_depth>0.002</min_depth></ode></contact></surface></collision>
           <visual name="vis"><geometry><mesh><uri>../models/caterpillar_rover/meshes/cage_wheel.obj</uri></mesh></geometry><material><ambient>0.18 0.20 0.24 1</ambient><diffuse>0.26 0.28 0.32 1</diffuse><pbr><metal><metalness>0.8</metalness><roughness>0.35</roughness></metal></pbr></material></visual>
         </link>
         <joint name="rear_left_wheel_joint" type="revolute">
           <parent>base_link</parent><child>rear_left_wheel</child>
-          <axis><xyz>0 1 0</xyz><limit><lower>-1e16</lower><upper>1e16</upper><effort>9.81</effort><velocity>11.50</velocity></limit><dynamics><damping>0.04</damping><friction>0.03</friction></dynamics></axis>
+          <axis><xyz>0 1 0</xyz><limit><lower>-1e16</lower><upper>1e16</upper><effort>9.81</effort><velocity>7.20</velocity></limit><dynamics><damping>0.04</damping><friction>0.03</friction></dynamics></axis>
         </joint>
     
         <link name="rear_right_wheel">
           <pose>-0.200 -0.285 0.100 0 0 0</pose>
           <inertial><pose>0 0 0 1.5708 0 0</pose><mass>1.5</mass><inertia><ixx>0.0042</ixx><iyy>0.0042</iyy><izz>0.0075</izz></inertia></inertial>
-          <collision name="col"><pose>0 0 0 1.5708 0 0</pose><geometry><cylinder><radius>0.100</radius><length>0.060</length></cylinder></geometry><surface><friction><ode><mu>0.82</mu><mu2>0.82</mu2></ode></friction><contact><ode><kp>80000</kp><kd>400</kd><min_depth>0.002</min_depth></ode></contact></surface></collision>
+          <collision name="col"><pose>0 0 0 1.5708 0 0</pose><geometry><cylinder><radius>0.100</radius><length>0.060</length></cylinder></geometry><surface><friction><ode><mu>0.82</mu><mu2>0.52</mu2></ode></friction><contact><ode><kp>80000</kp><kd>400</kd><min_depth>0.002</min_depth></ode></contact></surface></collision>
           <visual name="vis"><geometry><mesh><uri>../models/caterpillar_rover/meshes/cage_wheel.obj</uri></mesh></geometry><material><ambient>0.18 0.20 0.24 1</ambient><diffuse>0.26 0.28 0.32 1</diffuse><pbr><metal><metalness>0.8</metalness><roughness>0.35</roughness></metal></pbr></material></visual>
         </link>
         <joint name="rear_right_wheel_joint" type="revolute">
           <parent>base_link</parent><child>rear_right_wheel</child>
-          <axis><xyz>0 1 0</xyz><limit><lower>-1e16</lower><upper>1e16</upper><effort>9.81</effort><velocity>11.50</velocity></limit><dynamics><damping>0.04</damping><friction>0.03</friction></dynamics></axis>
+          <axis><xyz>0 1 0</xyz><limit><lower>-1e16</lower><upper>1e16</upper><effort>9.81</effort><velocity>7.20</velocity></limit><dynamics><damping>0.04</damping><friction>0.03</friction></dynamics></axis>
         </joint>
     
-        <!-- 4WD Differential Drive (High-speed 1.15 m/s + High-accel 3.50 m/s^2), Joint States & True World Odometry -->
+        <!-- 4WD Differential Drive (60 RPM Rhino IG32 Hardware Limits: 0.66 m/s, realistic sand accel), Joint States & True World Odometry -->
         <plugin filename="libignition-gazebo-diff-drive-system.so" name="ignition::gazebo::systems::DiffDrive">
           <left_joint>front_left_wheel_joint</left_joint>
           <left_joint>rear_left_wheel_joint</left_joint>
@@ -648,12 +696,12 @@
           <right_joint>rear_right_wheel_joint</right_joint>
           <wheel_separation>0.570</wheel_separation>
           <wheel_radius>0.100</wheel_radius>
-          <max_linear_velocity>1.15</max_linear_velocity>
-          <min_linear_velocity>-1.15</min_linear_velocity>
-          <max_angular_velocity>2.20</max_angular_velocity>
-          <min_angular_velocity>-2.20</min_angular_velocity>
-          <max_linear_acceleration>3.50</max_linear_acceleration>
-          <max_angular_acceleration>8.00</max_angular_acceleration>
+          <max_linear_velocity>0.66</max_linear_velocity>
+          <min_linear_velocity>-0.66</min_linear_velocity>
+          <max_angular_velocity>1.80</max_angular_velocity>
+          <min_angular_velocity>-1.80</min_angular_velocity>
+          <max_linear_acceleration>1.60</max_linear_acceleration>
+          <max_angular_acceleration>3.60</max_angular_acceleration>
           <odom_publish_frequency>30</odom_publish_frequency>
           <topic>cmd_vel</topic>
           <odom_topic>odom</odom_topic>

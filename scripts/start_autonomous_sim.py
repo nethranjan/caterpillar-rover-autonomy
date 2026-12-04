@@ -25,6 +25,11 @@ def main() -> None:
     parser.add_argument("--headless", action="store_true", help="Run Gazebo headless (-s) without GUI or RViz2")
     parser.add_argument("--use-ground-truth", action="store_true", help="Use Gazebo ground_truth/odom instead of EKF+VO")
     parser.add_argument("--max-speed", type=float, default=0.62, help="Max rover linear speed m/s (default 0.62 for 60RPM IG32)")
+    parser.add_argument("--berm-rel-x", type=float, default=1.00, help="Target berm X m from Starting Zone top-left (default 1.00)")
+    parser.add_argument("--berm-rel-y", type=float, default=4.25, help="Target berm Y m down from Starting Zone top-left (default 4.25)")
+    parser.add_argument("--deadline-sec", type=float, default=600.0, help="Run deadline seconds (600 Prelims / 900 Finale)")
+    parser.add_argument("--max-cycles", type=int, default=2, help="Cycles to execute (0 = continuous until deadline)")
+    parser.add_argument("--scan-aruco-lock", action="store_true", help="Rotate in Starting Zone until ArUco lock before launch")
     args = parser.parse_args()
 
     env = os.environ.copy()
@@ -47,9 +52,10 @@ def main() -> None:
 
     urdf_xml = subprocess.check_output(["xacro", xacro_file, "rover_name:=caterpillar_rover"], text=True, env=env)
     urdf_xml = urdf_xml.replace("package://rover_sim/", f"file://{pkg_root}/")
-    urdf_tmp = "/tmp/caterpillar_rover_resolved.urdf"
-    with open(urdf_tmp, "w") as f:
-        f.write(urdf_xml)
+    import json
+    rsp_params = "/tmp/caterpillar_rsp_params.yaml"
+    with open(rsp_params, "w") as f:
+        f.write(f"robot_state_publisher:\n  ros__parameters:\n    use_sim_time: true\n    robot_description: {json.dumps(urdf_xml)}\n")
 
     procs = []
 
@@ -86,7 +92,7 @@ def main() -> None:
     ], env=env, start_new_session=True))
     procs.append(subprocess.Popen([
         "ros2", "run", "robot_state_publisher", "robot_state_publisher",
-        urdf_tmp, "--ros-args", "-p", "use_sim_time:=true"
+        "--ros-args", "--params-file", rsp_params
     ], env=env, start_new_session=True))
 
     if not args.no_rviz and not args.headless:
@@ -99,11 +105,21 @@ def main() -> None:
     print("Launching 6 Autonomous Stereo Navigation Algorithm Nodes...")
     node_specs = [
         ("stereo_depth_calibrator.py", ["-p", f"calibration_file:={calib_file}"]),
-        ("state_estimator.py", ["-p", f"use_ground_truth:={'true' if args.use_ground_truth else 'false'}"]),
+        ("state_estimator.py", [
+            "-p", f"use_ground_truth:={'true' if args.use_ground_truth else 'false'}",
+            "-p", f"calibration_file:={calib_file}",
+        ]),
         ("obstacle_gap_mapper.py", []),
         ("gap_confidence_evaluator.py", []),
         ("theta_star_adaptive_dwa_planner.py", ["-p", f"max_linear_speed:={args.max_speed}"]),
-        ("mission_state_machine.py", ["-p", f"max_linear_speed:={args.max_speed}"]),
+        ("mission_state_machine.py", [
+            "-p", f"max_linear_speed:={args.max_speed}",
+            "-p", f"berm_rel_x_m:={args.berm_rel_x}",
+            "-p", f"berm_rel_y_m:={args.berm_rel_y}",
+            "-p", f"deadline_sec:={args.deadline_sec}",
+            "-p", f"max_cycles:={args.max_cycles}",
+            "-p", f"scan_for_aruco_lock:={'true' if args.scan_aruco_lock else 'false'}",
+        ]),
     ]
     for fname, extra_args in node_specs:
         cmd = [

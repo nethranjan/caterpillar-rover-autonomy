@@ -22,6 +22,14 @@ def generate_launch_description():
     serial_port = LaunchConfiguration("serial_port")
     max_speed = LaunchConfiguration("max_speed")
     enable_arduino = LaunchConfiguration("enable_arduino")
+    berm_rel_x = LaunchConfiguration("berm_rel_x")
+    berm_rel_y = LaunchConfiguration("berm_rel_y")
+    deadline_sec = LaunchConfiguration("deadline_sec")
+    max_cycles = LaunchConfiguration("max_cycles")
+    scan_for_aruco_lock = LaunchConfiguration("scan_for_aruco_lock")
+    initial_world_x = LaunchConfiguration("initial_world_x")
+    initial_world_y = LaunchConfiguration("initial_world_y")
+    initial_world_yaw = LaunchConfiguration("initial_world_yaw")
 
     robot_description = ParameterValue(
         Command(["xacro ", xacro_file, " rover_name:=caterpillar_rover"]),
@@ -34,6 +42,14 @@ def generate_launch_description():
         DeclareLaunchArgument("serial_port", default_value="/dev/ttyACM0"),
         DeclareLaunchArgument("max_speed", default_value="0.62"),
         DeclareLaunchArgument("enable_arduino", default_value="true"),
+        DeclareLaunchArgument("berm_rel_x", default_value="1.00"),
+        DeclareLaunchArgument("berm_rel_y", default_value="4.25"),
+        DeclareLaunchArgument("deadline_sec", default_value="600.0"),
+        DeclareLaunchArgument("max_cycles", default_value="2"),
+        DeclareLaunchArgument("scan_for_aruco_lock", default_value="true"),
+        DeclareLaunchArgument("initial_world_x", default_value="1.00"),
+        DeclareLaunchArgument("initial_world_y", default_value="3.25"),
+        DeclareLaunchArgument("initial_world_yaw", default_value="0.0"),
 
         # Prevent OpenBLAS thread oversubscription across multi-process ROS 2 nodes on Intel i5
         SetEnvironmentVariable(name="OMP_NUM_THREADS", value="2"),
@@ -85,13 +101,21 @@ def generate_launch_description():
             parameters=[{
                 "use_sim_time": False,
                 "use_ground_truth": False,
+                "calibration_file": calib_file,
+                "initial_world_x": initial_world_x,
+                "initial_world_y": initial_world_y,
+                "initial_world_yaw": initial_world_yaw,
             }],
         ),
         Node(
             package="rover_sim",
             executable="obstacle_gap_mapper.py",
             output="screen",
-            parameters=[{"use_sim_time": False}],
+            parameters=[{
+                "use_sim_time": False,
+                "spawn_world_x": initial_world_x,
+                "spawn_world_y": initial_world_y,
+            }],
         ),
         Node(
             package="rover_sim",
@@ -106,6 +130,8 @@ def generate_launch_description():
             parameters=[{
                 "use_sim_time": False,
                 "max_linear_speed": max_speed,
+                "spawn_world_x": initial_world_x,
+                "spawn_world_y": initial_world_y,
             }],
         ),
         Node(
@@ -115,6 +141,13 @@ def generate_launch_description():
             parameters=[{
                 "use_sim_time": False,
                 "max_linear_speed": max_speed,
+                "spawn_world_x": initial_world_x,
+                "spawn_world_y": initial_world_y,
+                "berm_rel_x_m": berm_rel_x,
+                "berm_rel_y_m": berm_rel_y,
+                "deadline_sec": deadline_sec,
+                "max_cycles": max_cycles,
+                "scan_for_aruco_lock": scan_for_aruco_lock,
             }],
         ),
     ])

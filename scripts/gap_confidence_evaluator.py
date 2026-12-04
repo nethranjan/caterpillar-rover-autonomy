@@ -79,6 +79,8 @@ class GapConfidenceEvaluatorNode(Node):
             self.cy = float(msg.k[5])
 
     def _on_left(self, msg: Image) -> None:
+        if self.debug_img_pub.get_subscription_count() == 0:
+            return
         self.latest_left = self.bridge.imgmsg_to_cv2(msg, desired_encoding="mono8")
         self._render_debug_overlay(msg.header)
 
@@ -228,16 +230,19 @@ class GapConfidenceEvaluatorNode(Node):
     def _render_debug_overlay(self, header) -> None:
         if self.latest_left is None:
             return
-        img_h, img_w = self.latest_left.shape[:2]
-        vis = cv2.cvtColor(self.latest_left, cv2.COLOR_GRAY2BGR)
+        img_h_orig, img_w_orig = self.latest_left.shape[:2]
+        # Downscale debug feed to 640x360 to cut Intel i5 CPU & Wi-Fi telemetry bandwidth 4x
+        gray_ds = cv2.resize(self.latest_left, (640, 360), interpolation=cv2.INTER_AREA) if img_w_orig > 640 else self.latest_left
+        img_h, img_w = gray_ds.shape[:2]
+        vis = cv2.cvtColor(gray_ds, cv2.COLOR_GRAY2BGR)
         cv2.putText(
             vis,
             "OV9281 Stereo (B=150mm) | WLS+RANSAC | Gate: W>=0.68m & Conf>90%",
-            (18, 30),
+            (10, 22),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.62,
+            0.46,
             (255, 220, 40),
-            2,
+            1,
         )
 
         if self.latest_gaps_data is not None:
@@ -249,19 +254,19 @@ class GapConfidenceEvaluatorNode(Node):
 
                 p_gap = self._project_world_to_pixel(g["gx"], g["gy"], 0.42, rover, img_w, img_h)
                 if p_gap is not None:
-                    cv2.circle(vis, p_gap, 12, col, 2)
+                    cv2.circle(vis, p_gap, 8, col, 2)
                     label = f"Gap {g['gap_width_m']*100:.0f}cm | {conf:.1f}% {'PASS' if approved else 'AVOID'}"
-                    cv2.putText(vis, label, (max(10, p_gap[0] - 90), max(55, p_gap[1] - 16)),
-                                cv2.FONT_HERSHEY_SIMPLEX, 0.55, col, 2)
+                    cv2.putText(vis, label, (max(8, p_gap[0] - 70), max(38, p_gap[1] - 12)),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.42, col, 1)
 
                 for rkey in ("rock_a", "rock_b"):
                     rk = g.get(rkey)
                     if rk is not None:
                         pr = self._project_world_to_pixel(rk["x"], rk["y"], 0.45, rover, img_w, img_h)
                         if pr is not None:
-                            cv2.circle(vis, pr, 8, (0, 165, 255), 2)
-                            cv2.putText(vis, f"D={rk['dist_m']:.2f}m", (pr[0] + 10, pr[1]),
-                                        cv2.FONT_HERSHEY_SIMPLEX, 0.50, (0, 190, 255), 2)
+                            cv2.circle(vis, pr, 6, (0, 165, 255), 2)
+                            cv2.putText(vis, f"D={rk['dist_m']:.2f}m", (pr[0] + 6, pr[1]),
+                                        cv2.FONT_HERSHEY_SIMPLEX, 0.40, (0, 190, 255), 1)
 
         out_msg = self.bridge.cv2_to_imgmsg(vis, encoding="bgr8")
         out_msg.header = header
