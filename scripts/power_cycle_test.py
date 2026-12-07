@@ -7,7 +7,7 @@ Includes realistic 4WD skid-steer power consumption for:
   - Skid-steer turning (high lateral wheel-scrubbing torque on sand)
   - Reversing & direction-reversal acceleration inrush
   - 5th Conveyor / Excavation motor load + Construction dump
-  - Onboard Intel i5 Mini PC + 2x OV9281 + 4x Sharp IR + PZEM-031
+  - Onboard Intel i3 Mini PC + 2x OV9281 + 5x ToF + 4x Sharp IR + PZEM-031
 
 Drives `caterpillar_rover` through a complete slalom + dig + reverse/turn + loaded return +
 reverse-align/dump cycle in `arena.sdf` on a 24V / 40A supply model, logging to
@@ -34,7 +34,7 @@ DRIVE_I_MAX_A = 7.50         # Max rated load current per motor
 
 # 5th Motor (Conveyor / Excavation motor)
 CONVEYOR_DIG_W = 84.0        # ~7 A @ 12 V during active digging/dumping
-ELECTRONICS_POWER_W = 28.0   # Intel i5 Mini PC + 2x OV9281 + 4x Sharp IR + PZEM-031
+ELECTRONICS_POWER_W = 22.0   # Intel i3 Mini PC + 2x OV9281 + 5x ToF + 4x Sharp IR + PZEM-031
 
 
 def read_odom_xy(env: dict) -> Optional[Tuple[float, float]]:

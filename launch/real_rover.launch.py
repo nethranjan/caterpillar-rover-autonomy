@@ -1,4 +1,4 @@
-"""Launch full autonomous stack on physical 4WD Rover (Intel i3/i5 Mini PC, use_sim_time=false)."""
+"""Launch full autonomous stack on physical 4WD Rover (Intel i3 Mini PC, use_sim_time=false)."""
 
 import os
 
@@ -55,7 +55,7 @@ def generate_launch_description():
         DeclareLaunchArgument("initial_world_y", default_value="3.25"),
         DeclareLaunchArgument("initial_world_yaw", default_value="0.0"),
 
-        # Prevent OpenBLAS / OpenCV thread oversubscription across multi-process ROS 2 nodes on Intel i3/i5
+        # Prevent OpenBLAS / OpenCV thread oversubscription across multi-process ROS 2 nodes on Intel i3
         SetEnvironmentVariable(name="OMP_NUM_THREADS", value="1"),
         SetEnvironmentVariable(name="OPENBLAS_NUM_THREADS", value="1"),
         SetEnvironmentVariable(name="MKL_NUM_THREADS", value="1"),

@@ -1,7 +1,7 @@
 <?xml version="1.0" ?>
 <!--
   Shaastra 2027 - Caterpillar Autonomy Challenge Arena (Ignition Gazebo 6 / Fortress)
-  High-detail PBR graphics + deterministic 9m x 5m arena + included 4WD Intel i5 Rover.
+  High-detail PBR graphics + deterministic 9m x 5m arena + included 4WD Intel i3 Rover.
 -->
 <sdf version="1.8">
   <world name="caterpillar_arena">
@@ -351,7 +351,7 @@
 
     <!-- Excavation Zone is kept free of boulders -->
 
-    <!-- 4WD Caterpillar Autonomy Rover with Intel i5 Mini PC (placed in Starting Zone) -->
+    <!-- 4WD Caterpillar Autonomy Rover with Intel i3 Mini PC (placed in Starting Zone) -->
     <model name="caterpillar_rover">
         <pose>1.00 3.25 0.305 0 0 0</pose>
     
@@ -410,42 +410,55 @@
           <visual name="standoff_3"><pose>-0.295 0.195 0.1495 0 0 0</pose><geometry><cylinder><radius>0.006</radius><length>0.050</length></cylinder></geometry><material><ambient>0.8 0.6 0.2 1</ambient><diffuse>0.9 0.7 0.25 1</diffuse></material></visual>
           <visual name="standoff_4"><pose>-0.295 -0.195 0.1495 0 0 0</pose><geometry><cylinder><radius>0.006</radius><length>0.050</length></cylinder></geometry><material><ambient>0.8 0.6 0.2 1</ambient><diffuse>0.9 0.7 0.25 1</diffuse></material></visual>
     
-          <!-- Acrylic Enclosure Walls (14 cm ground clearance bay with ToF optical apertures) -->
-          <visual name="glass_left_front"><pose>0.1625 0.205 0.1495 0 0 0</pose><geometry><box><size>0.285 0.004 0.050</size></box></geometry><material><ambient>0.20 0.65 0.85 1</ambient><diffuse>0.28 0.78 0.96 1</diffuse></material></visual>
-          <visual name="glass_left_rear"><pose>-0.1625 0.205 0.1495 0 0 0</pose><geometry><box><size>0.285 0.004 0.050</size></box></geometry><material><ambient>0.20 0.65 0.85 1</ambient><diffuse>0.28 0.78 0.96 1</diffuse></material></visual>
-          <visual name="glass_right_front"><pose>0.1625 -0.205 0.1495 0 0 0</pose><geometry><box><size>0.285 0.004 0.050</size></box></geometry><material><ambient>0.20 0.65 0.85 1</ambient><diffuse>0.28 0.78 0.96 1</diffuse></material></visual>
-          <visual name="glass_right_rear"><pose>-0.1625 -0.205 0.1495 0 0 0</pose><geometry><box><size>0.285 0.004 0.050</size></box></geometry><material><ambient>0.20 0.65 0.85 1</ambient><diffuse>0.28 0.78 0.96 1</diffuse></material></visual>
-          <visual name="glass_rear_left"><pose>-0.305 0.112 0.1495 0 0 0</pose><geometry><box><size>0.004 0.184 0.050</size></box></geometry><material><ambient>0.20 0.65 0.85 1</ambient><diffuse>0.28 0.78 0.96 1</diffuse></material></visual>
-          <visual name="glass_rear_right"><pose>-0.305 -0.112 0.1495 0 0 0</pose><geometry><box><size>0.004 0.184 0.050</size></box></geometry><material><ambient>0.20 0.65 0.85 1</ambient><diffuse>0.28 0.78 0.96 1</diffuse></material></visual>
-          <visual name="glass_front_left"><pose>0.305 0.190 0.1495 0 0 0</pose><geometry><box><size>0.004 0.030 0.050</size></box></geometry><material><ambient>0.20 0.65 0.85 1</ambient><diffuse>0.28 0.78 0.96 1</diffuse></material></visual>
-          <visual name="glass_front_right"><pose>0.305 -0.190 0.1495 0 0 0</pose><geometry><box><size>0.004 0.030 0.050</size></box></geometry><material><ambient>0.20 0.65 0.85 1</ambient><diffuse>0.28 0.78 0.96 1</diffuse></material></visual>
-    
-          <!-- Intel i5 Mini PC -->
-          <visual name="intel_i5_minipc_body">
-            <pose>0.080 0.075 0.201 0 0 0</pose>
+          <!-- Transparent Acrylic Lower Bay Sheets (seals dust & sunlight around battery, BTS7960B drivers & recessed ToFs) -->
+          <visual name="glass_left_front"><pose>0.1625 0.205 0.1495 0 0 0</pose><geometry><box><size>0.285 0.004 0.050</size></box></geometry><transparency>0.74</transparency><cast_shadows>false</cast_shadows><material><ambient>0.25 0.72 0.92 0.28</ambient><diffuse>0.35 0.84 0.98 0.26</diffuse></material></visual>
+          <visual name="glass_left_rear"><pose>-0.1625 0.205 0.1495 0 0 0</pose><geometry><box><size>0.285 0.004 0.050</size></box></geometry><transparency>0.74</transparency><cast_shadows>false</cast_shadows><material><ambient>0.25 0.72 0.92 0.28</ambient><diffuse>0.35 0.84 0.98 0.26</diffuse></material></visual>
+          <visual name="glass_left_aperture_top"><pose>0.000 0.205 0.166 0 0 0</pose><geometry><box><size>0.040 0.004 0.017</size></box></geometry><transparency>0.74</transparency><cast_shadows>false</cast_shadows><material><ambient>0.25 0.72 0.92 0.28</ambient><diffuse>0.35 0.84 0.98 0.26</diffuse></material></visual>
+          <visual name="glass_right_front"><pose>0.1625 -0.205 0.1495 0 0 0</pose><geometry><box><size>0.285 0.004 0.050</size></box></geometry><transparency>0.74</transparency><cast_shadows>false</cast_shadows><material><ambient>0.25 0.72 0.92 0.28</ambient><diffuse>0.35 0.84 0.98 0.26</diffuse></material></visual>
+          <visual name="glass_right_rear"><pose>-0.1625 -0.205 0.1495 0 0 0</pose><geometry><box><size>0.285 0.004 0.050</size></box></geometry><transparency>0.74</transparency><cast_shadows>false</cast_shadows><material><ambient>0.25 0.72 0.92 0.28</ambient><diffuse>0.35 0.84 0.98 0.26</diffuse></material></visual>
+          <visual name="glass_right_aperture_top"><pose>0.000 -0.205 0.166 0 0 0</pose><geometry><box><size>0.040 0.004 0.017</size></box></geometry><transparency>0.74</transparency><cast_shadows>false</cast_shadows><material><ambient>0.25 0.72 0.92 0.28</ambient><diffuse>0.35 0.84 0.98 0.26</diffuse></material></visual>
+          <visual name="glass_rear_left"><pose>-0.305 0.112 0.1495 0 0 0</pose><geometry><box><size>0.004 0.184 0.050</size></box></geometry><transparency>0.74</transparency><cast_shadows>false</cast_shadows><material><ambient>0.25 0.72 0.92 0.28</ambient><diffuse>0.35 0.84 0.98 0.26</diffuse></material></visual>
+          <visual name="glass_rear_right"><pose>-0.305 -0.112 0.1495 0 0 0</pose><geometry><box><size>0.004 0.184 0.050</size></box></geometry><transparency>0.74</transparency><cast_shadows>false</cast_shadows><material><ambient>0.25 0.72 0.92 0.28</ambient><diffuse>0.35 0.84 0.98 0.26</diffuse></material></visual>
+          <visual name="glass_rear_aperture_top"><pose>-0.305 0.000 0.164 0 0 0</pose><geometry><box><size>0.004 0.040 0.021</size></box></geometry><transparency>0.74</transparency><cast_shadows>false</cast_shadows><material><ambient>0.25 0.72 0.92 0.28</ambient><diffuse>0.35 0.84 0.98 0.26</diffuse></material></visual>
+          <visual name="glass_front_left"><pose>0.305 0.190 0.1495 0 0 0</pose><geometry><box><size>0.004 0.030 0.050</size></box></geometry><transparency>0.74</transparency><cast_shadows>false</cast_shadows><material><ambient>0.25 0.72 0.92 0.28</ambient><diffuse>0.35 0.84 0.98 0.26</diffuse></material></visual>
+          <visual name="glass_front_center"><pose>0.305 0.000 0.1495 0 0 0</pose><geometry><box><size>0.004 0.276 0.050</size></box></geometry><transparency>0.74</transparency><cast_shadows>false</cast_shadows><material><ambient>0.25 0.72 0.92 0.28</ambient><diffuse>0.35 0.84 0.98 0.26</diffuse></material></visual>
+          <visual name="glass_front_right"><pose>0.305 -0.190 0.1495 0 0 0</pose><geometry><box><size>0.004 0.030 0.050</size></box></geometry><transparency>0.74</transparency><cast_shadows>false</cast_shadows><material><ambient>0.25 0.72 0.92 0.28</ambient><diffuse>0.35 0.84 0.98 0.26</diffuse></material></visual>
+          <visual name="glass_front_fl_top"><pose>0.305 0.1565 0.166 0 0 0</pose><geometry><box><size>0.004 0.037 0.017</size></box></geometry><transparency>0.74</transparency><cast_shadows>false</cast_shadows><material><ambient>0.25 0.72 0.92 0.28</ambient><diffuse>0.35 0.84 0.98 0.26</diffuse></material></visual>
+          <visual name="glass_front_fr_top"><pose>0.305 -0.1565 0.166 0 0 0</pose><geometry><box><size>0.004 0.037 0.017</size></box></geometry><transparency>0.74</transparency><cast_shadows>false</cast_shadows><material><ambient>0.25 0.72 0.92 0.28</ambient><diffuse>0.35 0.84 0.98 0.26</diffuse></material></visual>
+
+          <!-- Intel i3 Mini PC -->
+          <visual name="intel_i3_minipc_body">
+            <pose>0.065 0.075 0.201 0 0 0</pose>
             <geometry><box><size>0.117 0.112 0.042</size></box></geometry>
             <material>
               <ambient>0.14 0.17 0.22 1</ambient><diffuse>0.20 0.24 0.30 1</diffuse>
               <pbr><metal><metalness>0.65</metalness><roughness>0.35</roughness></metal></pbr>
             </material>
           </visual>
-          <visual name="intel_i5_minipc_top_plate">
-            <pose>0.080 0.075 0.223 0 0 0</pose>
+          <visual name="intel_i3_minipc_top_plate">
+            <pose>0.065 0.075 0.223 0 0 0</pose>
             <geometry><box><size>0.105 0.100 0.003</size></box></geometry>
             <material><ambient>0.08 0.09 0.11 1</ambient><diffuse>0.12 0.13 0.16 1</diffuse></material>
           </visual>
-          <visual name="intel_i5_badge_led">
-            <pose>0.139 0.075 0.206 0 0 0</pose>
+          <visual name="intel_i3_badge_led">
+            <pose>0.124 0.075 0.206 0 0 0</pose>
             <geometry><box><size>0.003 0.045 0.008</size></box></geometry>
             <material><ambient>0.0 0.55 1.0 1</ambient><diffuse>0.05 0.65 1.0 1</diffuse><emissive>0.05 0.55 1.0 1</emissive></material>
           </visual>
-    
+
           <!-- Arduino Mega 2560 Controller Board (teal-blue PCB) -->
           <visual name="arduino_mega_pcb">
-            <pose>0.080 -0.070 0.188 0 0 0</pose>
+            <pose>0.065 -0.070 0.188 0 0 0</pose>
             <geometry><box><size>0.102 0.053 0.015</size></box></geometry>
             <material><ambient>0.0 0.42 0.50 1</ambient><diffuse>0.02 0.56 0.66 1</diffuse></material>
           </visual>
+
+          <!-- Transparent Protective Sheet Enclosure over Upper Electronics (Intel i3 Mini PC, Arduino Mega, MPU-6050 IMU) -->
+          <visual name="electronics_shield_top"><pose>0.045 0.000 0.244 0 0 0</pose><geometry><box><size>0.180 0.284 0.004</size></box></geometry><transparency>0.76</transparency><cast_shadows>false</cast_shadows><material><ambient>0.30 0.78 0.96 0.26</ambient><diffuse>0.42 0.88 1.0 0.24</diffuse></material></visual>
+          <visual name="electronics_shield_front"><pose>0.135 0.000 0.212 0 0 0</pose><geometry><box><size>0.004 0.284 0.064</size></box></geometry><transparency>0.76</transparency><cast_shadows>false</cast_shadows><material><ambient>0.30 0.78 0.96 0.26</ambient><diffuse>0.42 0.88 1.0 0.24</diffuse></material></visual>
+          <visual name="electronics_shield_rear"><pose>-0.045 0.000 0.212 0 0 0</pose><geometry><box><size>0.004 0.284 0.064</size></box></geometry><transparency>0.76</transparency><cast_shadows>false</cast_shadows><material><ambient>0.30 0.78 0.96 0.26</ambient><diffuse>0.42 0.88 1.0 0.24</diffuse></material></visual>
+          <visual name="electronics_shield_left"><pose>0.045 0.142 0.212 0 0 0</pose><geometry><box><size>0.180 0.004 0.064</size></box></geometry><transparency>0.76</transparency><cast_shadows>false</cast_shadows><material><ambient>0.30 0.78 0.96 0.26</ambient><diffuse>0.42 0.88 1.0 0.24</diffuse></material></visual>
+          <visual name="electronics_shield_right"><pose>0.045 -0.142 0.212 0 0 0</pose><geometry><box><size>0.180 0.004 0.064</size></box></geometry><transparency>0.76</transparency><cast_shadows>false</cast_shadows><material><ambient>0.30 0.78 0.96 0.26</ambient><diffuse>0.42 0.88 1.0 0.24</diffuse></material></visual>
     
           <!-- Battery Pack (24V 10Ah / 12V 20Ah compact lithium pack) -->
           <visual name="battery_pack">
@@ -563,7 +576,7 @@
           <visual name="nav_arrow_3_fwd_shaft"><pose>-0.040 0.000 0.182 0 0 0</pose><geometry><box><size>0.110 0.016 0.003</size></box></geometry><material><ambient>0.10 0.75 0.25 1</ambient><diffuse>0.15 0.90 0.30 1</diffuse></material></visual>
           <visual name="nav_arrow_3_fwd_head"><pose>0.025 0.000 0.182 0 0 0.7854</pose><geometry><box><size>0.030 0.030 0.003</size></box></geometry><material><ambient>0.10 0.75 0.25 1</ambient><diffuse>0.15 0.90 0.30 1</diffuse></material></visual>
     
-          <!-- Front Stereo Pair: 2x Waveshare OV9281 on elevated bridge (150mm baseline: +/-0.075m, z=0.495m) -->
+          <!-- Front Stereo Pair: 2x Waveshare OV9281 in individual transparent acrylic boxes (150mm baseline: +/-0.075m, z=0.495m) -->
           <visual name="ov9281_left_pcb">
             <pose>0.335 0.075 0.495 0 0.22 0</pose>
             <geometry><box><size>0.006 0.025 0.025</size></box></geometry>
@@ -573,6 +586,13 @@
             <pose>0.345 0.075 0.493 0 1.7908 0</pose>
             <geometry><cylinder><radius>0.007</radius><length>0.016</length></cylinder></geometry>
             <material><ambient>0.04 0.04 0.05 1</ambient><diffuse>0.08 0.08 0.10 1</diffuse></material>
+          </visual>
+          <visual name="ov9281_left_acrylic_box">
+            <pose>0.342 0.075 0.495 0 0.22 0</pose>
+            <geometry><box><size>0.046 0.046 0.046</size></box></geometry>
+            <transparency>0.78</transparency>
+            <cast_shadows>false</cast_shadows>
+            <material><ambient>0.35 0.80 0.98 0.25</ambient><diffuse>0.55 0.88 1.0 0.22</diffuse><specular>0.7 0.7 0.7 1</specular></material>
           </visual>
           <sensor name="ov9281_left" type="camera">
             <pose>0.340 0.075 0.495 0 0.22 0</pose>
@@ -597,6 +617,13 @@
             <pose>0.345 -0.075 0.493 0 1.7908 0</pose>
             <geometry><cylinder><radius>0.007</radius><length>0.016</length></cylinder></geometry>
             <material><ambient>0.04 0.04 0.05 1</ambient><diffuse>0.08 0.08 0.10 1</diffuse></material>
+          </visual>
+          <visual name="ov9281_right_acrylic_box">
+            <pose>0.342 -0.075 0.495 0 0.22 0</pose>
+            <geometry><box><size>0.046 0.046 0.046</size></box></geometry>
+            <transparency>0.78</transparency>
+            <cast_shadows>false</cast_shadows>
+            <material><ambient>0.35 0.80 0.98 0.25</ambient><diffuse>0.55 0.88 1.0 0.22</diffuse><specular>0.7 0.7 0.7 1</specular></material>
           </visual>
           <sensor name="ov9281_right" type="camera">
             <pose>0.340 -0.075 0.495 0 0.22 0</pose>
@@ -641,13 +668,13 @@
             <always_on>1</always_on><visualize>false</visualize>
           </sensor>
     
-          <!-- 5x Laser ToF Ranging Sensors inside acrylic bay at 14cm ground clearance -->
-          <!-- 2x Front TOF400C VL53L1X (4.0m range, 27 deg FoV) -->
-          <visual name="tof_fl_vis"><pose>0.296 0.158 0.140 0 0 0</pose><geometry><box><size>0.010 0.022 0.014</size></box></geometry><material><ambient>0.05 0.08 0.16 1</ambient><diffuse>0.10 0.16 0.30 1</diffuse></material></visual>
+          <!-- 5x Laser ToF Ranging Sensors recessed inside transparent-sheet electronics bay (14cm ground clearance) -->
+          <!-- 2x Front TOF400C VL53L1X (4.0m range, 27 deg FoV, i3-tuned 15Hz) -->
+          <visual name="tof_fl_vis"><pose>0.282 0.158 0.140 0 0 0</pose><geometry><box><size>0.010 0.022 0.014</size></box></geometry><material><ambient>0.05 0.08 0.16 1</ambient><diffuse>0.10 0.16 0.30 1</diffuse></material></visual>
           <sensor name="tof_front_left" type="gpu_lidar">
-            <pose>0.303 0.158 0.140 0 0 0</pose>
+            <pose>0.288 0.158 0.140 0 0 0</pose>
             <topic>tof/front_left</topic>
-            <update_rate>25</update_rate>
+            <update_rate>15</update_rate>
             <ignition_frame_id>tof_fl_link</ignition_frame_id>
             <lidar>
               <scan><horizontal><samples>9</samples><resolution>1</resolution><min_angle>-0.2356</min_angle><max_angle>0.2356</max_angle></horizontal></scan>
@@ -657,11 +684,11 @@
             <always_on>1</always_on><visualize>false</visualize>
           </sensor>
 
-          <visual name="tof_fr_vis"><pose>0.296 -0.158 0.140 0 0 0</pose><geometry><box><size>0.010 0.022 0.014</size></box></geometry><material><ambient>0.05 0.08 0.16 1</ambient><diffuse>0.10 0.16 0.30 1</diffuse></material></visual>
+          <visual name="tof_fr_vis"><pose>0.282 -0.158 0.140 0 0 0</pose><geometry><box><size>0.010 0.022 0.014</size></box></geometry><material><ambient>0.05 0.08 0.16 1</ambient><diffuse>0.10 0.16 0.30 1</diffuse></material></visual>
           <sensor name="tof_front_right" type="gpu_lidar">
-            <pose>0.303 -0.158 0.140 0 0 0</pose>
+            <pose>0.288 -0.158 0.140 0 0 0</pose>
             <topic>tof/front_right</topic>
-            <update_rate>25</update_rate>
+            <update_rate>15</update_rate>
             <ignition_frame_id>tof_fr_link</ignition_frame_id>
             <lidar>
               <scan><horizontal><samples>9</samples><resolution>1</resolution><min_angle>-0.2356</min_angle><max_angle>0.2356</max_angle></horizontal></scan>
@@ -671,12 +698,12 @@
             <always_on>1</always_on><visualize>false</visualize>
           </sensor>
 
-          <!-- 2x Centre Side VL53L0X (2.0m range, 25 deg FoV) -->
-          <visual name="tof_left_vis"><pose>0.000 0.194 0.140 0 0 0</pose><geometry><box><size>0.020 0.010 0.014</size></box></geometry><material><ambient>0.28 0.08 0.32 1</ambient><diffuse>0.42 0.14 0.50 1</diffuse></material></visual>
+          <!-- 2x Centre Side VL53L0X (2.0m range, 25 deg FoV, recessed inside bay) -->
+          <visual name="tof_left_vis"><pose>0.000 0.186 0.140 0 0 0</pose><geometry><box><size>0.020 0.010 0.014</size></box></geometry><material><ambient>0.28 0.08 0.32 1</ambient><diffuse>0.42 0.14 0.50 1</diffuse></material></visual>
           <sensor name="tof_left" type="gpu_lidar">
-            <pose>0.000 0.200 0.140 0 0 1.5708</pose>
+            <pose>0.000 0.192 0.140 0 0 1.5708</pose>
             <topic>tof/left</topic>
-            <update_rate>25</update_rate>
+            <update_rate>15</update_rate>
             <ignition_frame_id>tof_left_link</ignition_frame_id>
             <lidar>
               <scan><horizontal><samples>7</samples><resolution>1</resolution><min_angle>-0.218</min_angle><max_angle>0.218</max_angle></horizontal></scan>
@@ -686,11 +713,11 @@
             <always_on>1</always_on><visualize>false</visualize>
           </sensor>
 
-          <visual name="tof_right_vis"><pose>0.000 -0.194 0.140 0 0 0</pose><geometry><box><size>0.020 0.010 0.014</size></box></geometry><material><ambient>0.28 0.08 0.32 1</ambient><diffuse>0.42 0.14 0.50 1</diffuse></material></visual>
+          <visual name="tof_right_vis"><pose>0.000 -0.186 0.140 0 0 0</pose><geometry><box><size>0.020 0.010 0.014</size></box></geometry><material><ambient>0.28 0.08 0.32 1</ambient><diffuse>0.42 0.14 0.50 1</diffuse></material></visual>
           <sensor name="tof_right" type="gpu_lidar">
-            <pose>0.000 -0.200 0.140 0 0 -1.5708</pose>
+            <pose>0.000 -0.192 0.140 0 0 -1.5708</pose>
             <topic>tof/right</topic>
-            <update_rate>25</update_rate>
+            <update_rate>15</update_rate>
             <ignition_frame_id>tof_right_link</ignition_frame_id>
             <lidar>
               <scan><horizontal><samples>7</samples><resolution>1</resolution><min_angle>-0.218</min_angle><max_angle>0.218</max_angle></horizontal></scan>
@@ -700,12 +727,12 @@
             <always_on>1</always_on><visualize>false</visualize>
           </sensor>
 
-          <!-- 1x Rear VL53L0X (2.0m range, 25 deg FoV, clears hopper z>=0.140) -->
-          <visual name="tof_rear_vis"><pose>-0.294 0.000 0.134 0 0 0</pose><geometry><box><size>0.010 0.020 0.012</size></box></geometry><material><ambient>0.28 0.08 0.32 1</ambient><diffuse>0.42 0.14 0.50 1</diffuse></material></visual>
+          <!-- 1x Rear VL53L0X (2.0m range, 25 deg FoV, recessed inside bay, clears hopper z>=0.140) -->
+          <visual name="tof_rear_vis"><pose>-0.282 0.000 0.134 0 0 0</pose><geometry><box><size>0.010 0.020 0.012</size></box></geometry><material><ambient>0.28 0.08 0.32 1</ambient><diffuse>0.42 0.14 0.50 1</diffuse></material></visual>
           <sensor name="tof_rear" type="gpu_lidar">
-            <pose>-0.300 0.000 0.134 0 0 3.14159</pose>
+            <pose>-0.288 0.000 0.134 0 0 3.14159</pose>
             <topic>tof/rear</topic>
-            <update_rate>25</update_rate>
+            <update_rate>15</update_rate>
             <ignition_frame_id>tof_rear_link</ignition_frame_id>
             <lidar>
               <scan><horizontal><samples>7</samples><resolution>1</resolution><min_angle>-0.218</min_angle><max_angle>0.218</max_angle></horizontal></scan>

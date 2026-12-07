@@ -3,7 +3,7 @@
 Algorithm 8: Real-World Arduino Mega 2560 Hardware Serial Bridge
 File: arduino_hardware_bridge.py
 
-Bridges Intel i5 Mini PC ROS 2 topics to the onboard Arduino Mega 2560 microcontroller:
+Bridges Intel i3 Mini PC ROS 2 topics to the onboard Arduino Mega 2560 microcontroller:
   - Subscribes: `cmd_vel` (Twist), `hardware/wheel_cmd` (Float32MultiArray),
     `hardware/wheel_pwm_test` (Int32MultiArray), `hardware/reset_encoders` (Bool),
     `actuator/conveyor_cmd` (Float32), `actuator/hopper_dump` (Bool)

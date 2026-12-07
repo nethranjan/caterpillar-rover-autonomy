@@ -237,7 +237,7 @@ class GapConfidenceEvaluatorNode(Node):
         if self.latest_left is None:
             return
         img_h_orig, img_w_orig = self.latest_left.shape[:2]
-        # Downscale debug feed to 640x360 to cut Intel i5 CPU & Wi-Fi telemetry bandwidth 4x
+        # Downscale debug feed to 640x360 to cut Intel i3 CPU & Wi-Fi telemetry bandwidth 4x
         gray_ds = cv2.resize(self.latest_left, (640, 360), interpolation=cv2.INTER_AREA) if img_w_orig > 640 else self.latest_left
         img_h, img_w = gray_ds.shape[:2]
         vis = cv2.cvtColor(gray_ds, cv2.COLOR_GRAY2BGR)

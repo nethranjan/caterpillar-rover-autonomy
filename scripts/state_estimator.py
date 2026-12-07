@@ -424,7 +424,7 @@ class StateEstimatorNode(Node):
             self.prev_vo_depth = depth_mm
             return
 
-        # Only run VO when moving meaningfully to save i5 CPU & avoid static noise drift
+        # Only run VO when moving meaningfully to save i3 CPU & avoid static noise drift
         if abs(self.vx) < 0.025 and abs(self.wz) < 0.05:
             self.prev_vo_t = t_d
             self.prev_vo_pose = self.filter.state.copy()

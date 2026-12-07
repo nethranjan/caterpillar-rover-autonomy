@@ -98,7 +98,7 @@ def compute_wheel_telemetry(data: dict, cmd_vx: float, cmd_wz: float) -> dict:
 
     # 24V supply power (Watts) and current (A == Ah/hr)
     drive_supply_w = (total_12v_a * 12.0) / (0.92 * 0.95)
-    total_w = drive_supply_w + 32.0   # + Intel i5 Mini PC, 2x OV9281, 4x Sharp IR, Arduino Mega, PZEM-031
+    total_w = drive_supply_w + 26.0   # + Intel i3 Mini PC, 2x OV9281, 5x ToF, 4x Sharp IR, Arduino Mega, PZEM-031
     supply_24v_a = total_w / 24.0
 
     return {

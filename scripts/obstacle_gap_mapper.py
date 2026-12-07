@@ -3,7 +3,7 @@
 Algorithm 3: Probabilistic 2.5D Log-Odds Elevation Mapper, Sharp IR Fusion & ESDF
 File: obstacle_gap_mapper.py
 
-Upgrades for Real-World Rover + Intel i5 Mini PC:
+Upgrades for Real-World Rover + Intel i3 Mini PC:
   1. Subscribes to `/odometry/filtered` (with interpolated timestamp lookup) instead of
      `ground_truth/odom`, falling back to `odom` only if filtered state isn't running.
   2. Log-Odds Probabilistic Occupancy + EMA-Smoothed Elevation Grid (replaces permanent
@@ -104,11 +104,11 @@ class ObstacleGapMapperNode(Node):
         self.create_subscription(LaserScan, "sharp_ir/front_right", lambda m: self._on_sharp_front(m, -0.175), 5)
         self.create_subscription(LaserScan, "sharp_ir/crater_left", lambda m: self._on_sharp_crater(m, +0.135), 5)
         self.create_subscription(LaserScan, "sharp_ir/crater_right", lambda m: self._on_sharp_crater(m, -0.135), 5)
-        self.create_subscription(LaserScan, "tof/front_left", lambda m: self._on_tof(m, 0.303, +0.158, 0.140, 0.0, 4.00), 10)
-        self.create_subscription(LaserScan, "tof/front_right", lambda m: self._on_tof(m, 0.303, -0.158, 0.140, 0.0, 4.00), 10)
-        self.create_subscription(LaserScan, "tof/left", lambda m: self._on_tof(m, 0.000, +0.200, 0.140, 0.5 * math.pi, 2.00), 10)
-        self.create_subscription(LaserScan, "tof/right", lambda m: self._on_tof(m, 0.000, -0.200, 0.140, -0.5 * math.pi, 2.00), 10)
-        self.create_subscription(LaserScan, "tof/rear", lambda m: self._on_tof(m, -0.300, 0.000, 0.134, math.pi, 2.00), 10)
+        self.create_subscription(LaserScan, "tof/front_left", lambda m: self._on_tof(m, 0.288, +0.158, 0.140, 0.0, 4.00), 10)
+        self.create_subscription(LaserScan, "tof/front_right", lambda m: self._on_tof(m, 0.288, -0.158, 0.140, 0.0, 4.00), 10)
+        self.create_subscription(LaserScan, "tof/left", lambda m: self._on_tof(m, 0.000, +0.192, 0.140, 0.5 * math.pi, 2.00), 10)
+        self.create_subscription(LaserScan, "tof/right", lambda m: self._on_tof(m, 0.000, -0.192, 0.140, -0.5 * math.pi, 2.00), 10)
+        self.create_subscription(LaserScan, "tof/rear", lambda m: self._on_tof(m, -0.288, 0.000, 0.134, math.pi, 2.00), 10)
 
         self.costmap_pub = self.create_publisher(OccupancyGrid, "stereo/costmap", 5)
         self.terrain_pub = self.create_publisher(UInt8MultiArray, "stereo/terrain_layers", 5)
@@ -566,12 +566,10 @@ class ObstacleGapMapperNode(Node):
         esdf_cost = np.clip((0.32 - dist_m) / 0.32, 0.0, 1.0) * 68.0
 
         # 2.5D Traversability slope/roughness penalty (0..22) on observed free cells
+        need_terrain = getattr(self.terrain_pub, "get_subscription_count", lambda: 1)() > 0
         gx = cv2.Sobel(self.ema_z, cv2.CV_32F, 1, 0, ksize=3) / (8.0 * self.RES_M)
         gy = cv2.Sobel(self.ema_z, cv2.CV_32F, 0, 1, ksize=3) / (8.0 * self.RES_M)
         slope_mag = np.maximum(np.hypot(gx, gy), self.plane_slope)
-        mean_z3 = cv2.boxFilter(self.ema_z, cv2.CV_32F, (3, 3))
-        mean_z2_3 = cv2.boxFilter(self.ema_z * self.ema_z, cv2.CV_32F, (3, 3))
-        rough_m = np.sqrt(np.maximum(0.0, mean_z2_3 - mean_z3 * mean_z3))
         observed = self.observed
         trav_penalty = np.where(
             observed,
@@ -588,25 +586,29 @@ class ObstacleGapMapperNode(Node):
         grid_vals[~observed] = -1
         grid_vals[hard_mask] = 100
 
-        # Publish compact 4-channel terrain layer tensor (obs_conf, elev, slope, rough+crater)
-        obs_conf = np.where(
-            observed,
-            np.clip(np.round(np.maximum(np.abs(self.log_odds) / 3.0, 0.25) * 255.0), 1, 255),
-            0,
-        ).astype(np.uint8)
-        elev_code = np.clip(np.round(128.0 + self.ema_z * 200.0), 0, 255).astype(np.uint8)
-        slope_pct = np.clip(np.round(slope_mag * 100.0), 0, 255).astype(np.uint8)
-        crater_bit = ((self.ema_z < -0.028) & (self.log_odds > 0.40)).astype(np.uint8) << 7
-        rough_code = np.clip(np.round(rough_m * 500.0), 0, 127).astype(np.uint8) | crater_bit
-        layers = np.stack([obs_conf, elev_code, slope_pct, rough_code], axis=0)
-        tmsg = UInt8MultiArray()
-        tmsg.layout.dim = [
-            MultiArrayDimension(label="channels", size=4, stride=4 * self.ny * self.nx),
-            MultiArrayDimension(label=f"height_mm_{int(round(self.RES_M * 1000))}", size=self.ny, stride=self.ny * self.nx),
-            MultiArrayDimension(label="width", size=self.nx, stride=self.nx),
-        ]
-        tmsg.data = layers.tobytes()
-        self.terrain_pub.publish(tmsg)
+        # Publish compact 4-channel terrain layer tensor only when subscribed (saves i3 CPU)
+        if need_terrain:
+            mean_z3 = cv2.boxFilter(self.ema_z, cv2.CV_32F, (3, 3))
+            mean_z2_3 = cv2.boxFilter(self.ema_z * self.ema_z, cv2.CV_32F, (3, 3))
+            rough_m = np.sqrt(np.maximum(0.0, mean_z2_3 - mean_z3 * mean_z3))
+            obs_conf = np.where(
+                observed,
+                np.clip(np.round(np.maximum(np.abs(self.log_odds) / 3.0, 0.25) * 255.0), 1, 255),
+                0,
+            ).astype(np.uint8)
+            elev_code = np.clip(np.round(128.0 + self.ema_z * 200.0), 0, 255).astype(np.uint8)
+            slope_pct = np.clip(np.round(slope_mag * 100.0), 0, 255).astype(np.uint8)
+            crater_bit = ((self.ema_z < -0.028) & (self.log_odds > 0.40)).astype(np.uint8) << 7
+            rough_code = np.clip(np.round(rough_m * 500.0), 0, 127).astype(np.uint8) | crater_bit
+            layers = np.stack([obs_conf, elev_code, slope_pct, rough_code], axis=0)
+            tmsg = UInt8MultiArray()
+            tmsg.layout.dim = [
+                MultiArrayDimension(label="channels", size=4, stride=4 * self.ny * self.nx),
+                MultiArrayDimension(label=f"height_mm_{int(round(self.RES_M * 1000))}", size=self.ny, stride=self.ny * self.nx),
+                MultiArrayDimension(label="width", size=self.nx, stride=self.nx),
+            ]
+            tmsg.data = layers.tobytes()
+            self.terrain_pub.publish(tmsg)
 
         msg = OccupancyGrid()
         cloud_fresh = getattr(self, "_cloud_fresh", True) and not getattr(self, "camera_degraded", False)

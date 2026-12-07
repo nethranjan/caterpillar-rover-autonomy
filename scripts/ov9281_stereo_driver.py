@@ -3,7 +3,7 @@
 Algorithm 7: Real-World Dual OV9281 USB V4L2 Stereo Camera Driver
 File: ov9281_stereo_driver.py
 
-Features for Intel i5 Mini PC:
+Features for Intel i3 Mini PC:
   - Opens both Waveshare OV9281 1MP Global-Shutter USB cameras via V4L2 (`CAP_V4L2`).
   - Uses simultaneous `.grab()` followed by `.retrieve()` to minimize USB software
     frame skew between left and right cameras without external hardware trigger.

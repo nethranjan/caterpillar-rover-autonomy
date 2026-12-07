@@ -137,7 +137,8 @@ class ThetaStarAdaptiveDwaNode(Node):
         self.create_subscription(Odometry, "odom", self._on_raw_odom, 10)
         self.create_subscription(Imu, "imu", self._on_imu, 10)
         self.create_subscription(OccupancyGrid, "stereo/costmap", self._on_costmap, 5)
-        self.create_subscription(UInt8MultiArray, "stereo/terrain_layers", self._on_terrain_layers, 5)
+        if self.enable_route_memory:
+            self.create_subscription(UInt8MultiArray, "stereo/terrain_layers", self._on_terrain_layers, 5)
         self.create_subscription(Float32, "localization/slip_ratio", self._on_slip_ratio, 10)
         self.create_subscription(String, "localization/health", self._on_loc_health, 5)
         self.create_subscription(String, "power/telemetry", self._on_power_tel, 5)
@@ -364,19 +365,19 @@ class ThetaStarAdaptiveDwaNode(Node):
         return interior_min, raw_min
 
     def _on_tof_fl(self, msg: LaserScan) -> None:
-        self.tof_min_fl, _ = self._process_tof_scan(msg, 0.303, +0.158, 0.0, 4.00)
+        self.tof_min_fl, _ = self._process_tof_scan(msg, 0.288, +0.158, 0.0, 4.00)
 
     def _on_tof_fr(self, msg: LaserScan) -> None:
-        self.tof_min_fr, _ = self._process_tof_scan(msg, 0.303, -0.158, 0.0, 4.00)
+        self.tof_min_fr, _ = self._process_tof_scan(msg, 0.288, -0.158, 0.0, 4.00)
 
     def _on_tof_left(self, msg: LaserScan) -> None:
-        self.tof_min_left, self.tof_raw_left = self._process_tof_scan(msg, 0.000, +0.200, 0.5 * math.pi, 2.00)
+        self.tof_min_left, self.tof_raw_left = self._process_tof_scan(msg, 0.000, +0.192, 0.5 * math.pi, 2.00)
 
     def _on_tof_right(self, msg: LaserScan) -> None:
-        self.tof_min_right, self.tof_raw_right = self._process_tof_scan(msg, 0.000, -0.200, -0.5 * math.pi, 2.00)
+        self.tof_min_right, self.tof_raw_right = self._process_tof_scan(msg, 0.000, -0.192, -0.5 * math.pi, 2.00)
 
     def _on_tof_rear(self, msg: LaserScan) -> None:
-        self.tof_min_rear, self.tof_raw_rear = self._process_tof_scan(msg, -0.300, 0.000, math.pi, 2.00)
+        self.tof_min_rear, self.tof_raw_rear = self._process_tof_scan(msg, -0.288, 0.000, math.pi, 2.00)
 
     def _on_crater_cr(self, msg: LaserScan) -> None:
         vals = [r for r in msg.ranges if 0.12 <= r <= 0.78]

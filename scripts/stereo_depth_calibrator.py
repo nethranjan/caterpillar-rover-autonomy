@@ -3,7 +3,7 @@
 Algorithm 1: Rectified WLS Stereo Vision & Dynamic RANSAC Ground-Plane Segmentation
 File: stereo_depth_calibrator.py
 
-Upgrades for Real-World Rover + Intel i5 Mini PC:
+Upgrades for Real-World Rover + Intel i3 Mini PC:
   1. Zero-copy LUT Epipolar Rectification (`cv2.initUndistortRectifyMap`) loaded from
      `config/ov9281_stereo_calib.yaml` (eliminates real-world OV9281 wide-angle distortion
      and mounting misalignment; cleanly skips remap in ideal Gazebo sim).
@@ -14,7 +14,7 @@ Upgrades for Real-World Rover + Intel i5 Mini PC:
      for Left-Right Consistency verification and per-pixel depth confidence.
   4. Full IMU Roll + Pitch Compensation + 25-Iteration Vectorized RANSAC Ground Plane
      Subtraction: outputs height relative to local sand plane (h_rel) and confidence
-     (`PointCloud2` x, y, z, intensity) while downsampling flat sand 6x to save i5 CPU.
+     (`PointCloud2` x, y, z, intensity) while downsampling flat sand 6x to save i3 CPU.
 """
 
 import json
@@ -62,7 +62,7 @@ def fit_ground_plane_ransac(
     if cand.shape[0] < 35:
         return np.array([0.0, 0.0, 1.0], dtype=np.float32), 0.0
 
-    # Cap sample pool for deterministic < 0.4 ms runtime on Intel i5
+    # Cap sample pool for deterministic < 0.4 ms runtime on Intel i3
     if cand.shape[0] > 450:
         step = cand.shape[0] // 450
         cand = cand[::step]
@@ -403,17 +403,18 @@ class StereoDepthCalibratorNode(Node):
         cy_full = self.cy if self.cy is not None else (h_full * 0.5)
         fx, fy, cx, cy = fx_full * sx, fy_full * sy, cx_full * sx, cy_full * sy
 
-        rect_msg = self.bridge.cv2_to_imgmsg(left_s, encoding="mono8")
-        rect_msg.header.stamp = stamp_l
-        rect_msg.header.frame_id = "stereo_left_optical_frame"
-        info = CameraInfo()
-        info.header = rect_msg.header
-        info.width, info.height = w, h
-        info.k = [fx, 0., cx, 0., fy, cy, 0., 0., 1.]
-        info.d = [0.] * 5
-        info.distortion_model = "plumb_bob"
-        self.rect_info_pub.publish(info)
-        self.rect_pub.publish(rect_msg)
+        if self.rect_pub.get_subscription_count() > 0 or self.rect_info_pub.get_subscription_count() > 0:
+            rect_msg = self.bridge.cv2_to_imgmsg(left_s, encoding="mono8")
+            rect_msg.header.stamp = stamp_l
+            rect_msg.header.frame_id = "stereo_left_optical_frame"
+            info = CameraInfo()
+            info.header = rect_msg.header
+            info.width, info.height = w, h
+            info.k = [fx, 0., cx, 0., fy, cy, 0., 0., 1.]
+            info.d = [0.] * 5
+            info.distortion_model = "plumb_bob"
+            self.rect_info_pub.publish(info)
+            self.rect_pub.publish(rect_msg)
 
         y0 = max(0, min(h - 16, int(round(h * self.roi_y_frac))))
         left_roi = left_s[y0:h, :]
@@ -445,13 +446,14 @@ class StereoDepthCalibratorNode(Node):
         self.camera_degraded = False
         self.degraded_reason = "ok"
 
-        # Publish full-ROI uint16 millimeter depth image for VO & RViz inspection
-        depth_mm = np.zeros((h, w), dtype=np.uint16)
-        depth_mm[y0:h, :][in_range] = np.clip(depth_roi[in_range] * 1000.0, 0, 65535).astype(np.uint16)
-        depth_msg = self.bridge.cv2_to_imgmsg(depth_mm, encoding="16UC1")
-        depth_msg.header.stamp = stamp_l
-        depth_msg.header.frame_id = "stereo_left_optical_frame"
-        self.depth_pub.publish(depth_msg)
+        # Publish full-ROI uint16 millimeter depth image only when subscribed (saves i3 CPU)
+        if self.depth_pub.get_subscription_count() > 0:
+            depth_mm = np.zeros((h, w), dtype=np.uint16)
+            depth_mm[y0:h, :][in_range] = np.clip(depth_roi[in_range] * 1000.0, 0, 65535).astype(np.uint16)
+            depth_msg = self.bridge.cv2_to_imgmsg(depth_mm, encoding="16UC1")
+            depth_msg.header.stamp = stamp_l
+            depth_msg.header.frame_id = "stereo_left_optical_frame"
+            self.depth_pub.publish(depth_msg)
 
         # Subsample ROI by stride=2 using cached pixel ray LUTs
         stride = 2
@@ -527,14 +529,15 @@ class StereoDepthCalibratorNode(Node):
         self.cloud_pub.publish(self._pack_xyzi_cloud(header, out_xyzi))
         self.last_depth_pub_s = self.get_clock().now().nanoseconds * 1e-9
 
-        plane_msg = Float32MultiArray()
-        plane_msg.data = [
-            float(self._plane_normal[0]),
-            float(self._plane_normal[1]),
-            float(self._plane_normal[2]),
-            float(self._plane_d),
-        ]
-        self.plane_pub.publish(plane_msg)
+        if self.plane_pub.get_subscription_count() > 0:
+            plane_msg = Float32MultiArray()
+            plane_msg.data = [
+                float(self._plane_normal[0]),
+                float(self._plane_normal[1]),
+                float(self._plane_normal[2]),
+                float(self._plane_d),
+            ]
+            self.plane_pub.publish(plane_msg)
 
     @staticmethod
     def _pack_xyzi_cloud(header: Header, pts: np.ndarray) -> PointCloud2:

@@ -2,7 +2,7 @@
 """
 Standalone 1-Command Launcher for Gazebo + RViz2 + ROS-Gazebo Bridge + 6 Autonomous Nodes.
 
-Tuned for Intel i5 Mini PC CPU thread budgeting (prevents OpenBLAS oversubscription).
+Tuned for Intel i3 Mini PC CPU thread budgeting (prevents OpenBLAS oversubscription).
 Works immediately with /opt/ros/humble even before running `colcon build`.
 """
 
@@ -201,7 +201,7 @@ def main() -> None:
     if hasattr(signal, "SIGHUP"):
         signal.signal(signal.SIGHUP, cleanup)
 
-    print("Launching Ignition Gazebo 6 (arena + Intel i5 150mm stereo rover)...")
+    print("Launching Ignition Gazebo 6 (arena + Intel i3 150mm stereo rover)...")
     gz_cmd = ["ign", "gazebo", "-r", world_file]
     if args.headless:
         gz_cmd = ["ign", "gazebo", "-s", "-r", world_file]
