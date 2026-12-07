@@ -17,6 +17,7 @@ Upgrades for Real-World Rover + Intel i5 Mini PC:
      (`PointCloud2` x, y, z, intensity) while downsampling flat sand 6x to save i5 CPU.
 """
 
+import json
 import math
 import os
 from collections import deque
@@ -34,7 +35,7 @@ try:
 except ImportError:
     RCLError = RuntimeError
 from sensor_msgs.msg import CameraInfo, Image, Imu, PointCloud2, PointField
-from std_msgs.msg import Float32MultiArray, Header
+from std_msgs.msg import Float32MultiArray, Header, String
 
 
 def _load_yaml_matrix(entry: dict) -> np.ndarray:
@@ -105,8 +106,7 @@ class StereoDepthCalibratorNode(Node):
     def __init__(self) -> None:
         super().__init__("stereo_depth_calibrator")
 
-        default_threads = min(4, max(2, (os.cpu_count() or 4) // 2))
-        self.declare_parameter("opencv_threads", default_threads)
+        self.declare_parameter("opencv_threads", 1)
         self.declare_parameter("calibration_file", "")
         self.declare_parameter("baseline_m", 0.150)
         self.declare_parameter("cam_mount_x", 0.340)
@@ -115,13 +115,15 @@ class StereoDepthCalibratorNode(Node):
         self.declare_parameter("cam_pitch_rad", 0.22)
         self.declare_parameter("min_depth_m", 0.32)
         self.declare_parameter("max_depth_m", 4.50)
-        self.declare_parameter("process_width", 480)
-        self.declare_parameter("process_height", 270)
-        self.declare_parameter("roi_y_frac", 0.32)
-        self.declare_parameter("use_wls_filter", True)
+        self.declare_parameter("process_width", 320)
+        self.declare_parameter("process_height", 180)
+        self.declare_parameter("roi_y_frac", 0.38)
+        self.declare_parameter("use_wls_filter", False)
         self.declare_parameter("enable_clahe", True)
-        self.declare_parameter("max_sync_dt_s", 0.045)
-        self.declare_parameter("target_fps", 12.0)
+        self.declare_parameter("max_sync_dt_s", 0.008)
+        self.declare_parameter("target_fps", 8.0)
+        self.declare_parameter("simulate_calibration_failure", False)
+        self.declare_parameter("require_calibrated", False)
 
         cv2.setUseOptimized(True)
         cv2.setNumThreads(int(self.get_parameter("opencv_threads").value))
@@ -141,6 +143,17 @@ class StereoDepthCalibratorNode(Node):
         self.enable_clahe = bool(self.get_parameter("enable_clahe").value)
         self.max_sync_dt = float(self.get_parameter("max_sync_dt_s").value)
         self.min_period_s = 1.0 / max(1.0, float(self.get_parameter("target_fps").value))
+        self.sim_cal_failure = bool(self.get_parameter("simulate_calibration_failure").value)
+        self.require_calibrated = bool(self.get_parameter("require_calibrated").value)
+        self.calibration_failed = self.sim_cal_failure
+        self.cal_fail_reason = "simulated_calibration_failure" if self.sim_cal_failure else "ok"
+        self.camera_degraded = False
+        self.degraded_reason = "ok"
+        self._bad_stereo_frames = 0
+        self._valid_depth_ratio = 0.0
+        self.last_rx_s: float = -1.0
+        self._start_s: Optional[float] = None
+        self.last_depth_pub_s: float = -1.0
 
         self.bridge = CvBridge()
         self.rng = np.random.default_rng(7)
@@ -173,8 +186,8 @@ class StereoDepthCalibratorNode(Node):
         self._plane_normal = np.array([0.0, 0.0, 1.0], dtype=np.float32)
         self._plane_d = 0.0
 
-        # StereoSGBM-3WAY tuned for 480x270 (numDisparities=96 -> min range 0.31m, ~11ms w/ WLS on i5)
-        self.num_disparities = 96
+        # StereoSGBM-3WAY tuned for i3 CPU (320x180, numDisparities=64 -> min range 0.31m)
+        self.num_disparities = 64
         block_size = 5
         self.sgbm_left = cv2.StereoSGBM_create(
             minDisparity=0,
@@ -183,8 +196,8 @@ class StereoDepthCalibratorNode(Node):
             P1=8 * 1 * block_size * block_size,
             P2=32 * 1 * block_size * block_size,
             disp12MaxDiff=2,
-            uniquenessRatio=10,
-            speckleWindowSize=120,
+            uniquenessRatio=12,
+            speckleWindowSize=80,
             speckleRange=2,
             preFilterCap=31,
             mode=cv2.STEREO_SGBM_MODE_SGBM_3WAY,
@@ -204,8 +217,12 @@ class StereoDepthCalibratorNode(Node):
         self.create_subscription(Imu, "imu", self._on_imu, 20)
 
         self.cloud_pub = self.create_publisher(PointCloud2, "stereo/depth_points", 5)
+        self.rect_pub = self.create_publisher(Image, "stereo/left_rect", 5)
+        self.rect_info_pub = self.create_publisher(CameraInfo, "stereo/left_rect/camera_info", 5)
         self.depth_pub = self.create_publisher(Image, "stereo/depth_image", 5)
         self.plane_pub = self.create_publisher(Float32MultiArray, "stereo/ground_plane", 5)
+        self.status_pub = self.create_publisher(String, "stereo/status", 5)
+        self.create_timer(0.25, self._publish_status)
 
         mode_str = "SGBM_3WAY+WLS" if self.use_wls else "SGBM_3WAY"
         self.get_logger().info(
@@ -246,6 +263,12 @@ class StereoDepthCalibratorNode(Node):
             )
         except Exception as exc:
             self.get_logger().warn(f"Failed loading stereo calibration YAML ({exc}); using pinhole fallback.")
+            if self.require_calibrated:
+                self.calibration_failed = True
+                self.cal_fail_reason = f"yaml_load_error:{exc}"
+        if self.require_calibrated and not self.is_calibrated:
+            self.calibration_failed = True
+            self.cal_fail_reason = "uncalibrated_yaml"
 
     def _on_info(self, msg: CameraInfo) -> None:
         if self.fx is None and msg.k[0] > 1.0:
@@ -279,22 +302,59 @@ class StereoDepthCalibratorNode(Node):
                 self.rover_pitch = 0.25 * math.atan2(-ax, math.sqrt(ay * ay + az * az)) + 0.75 * self.rover_pitch
         self.rover_wz = float(msg.angular_velocity.z)
 
+    def _publish_status(self) -> None:
+        now_s = self.get_clock().now().nanoseconds * 1e-9
+        if self._start_s is None and now_s > 0.0:
+            self._start_s = now_s
+        if self.last_rx_s >= 0.0 and (now_s - self.last_rx_s) > 1.5:
+            self.camera_degraded = True
+            self.degraded_reason = "camera_stream_stalled"
+        elif self.last_rx_s < 0.0 and self._start_s is not None and (now_s - self._start_s) > 2.5:
+            self.camera_degraded = True
+            self.degraded_reason = "no_camera_frames"
+        stereo_active = (
+            (not self.calibration_failed)
+            and (not self.camera_degraded)
+            and (self.last_depth_pub_s >= 0.0)
+            and ((now_s - self.last_depth_pub_s) < 1.5)
+        )
+        msg = String()
+        msg.data = json.dumps({
+            "stereo_active": bool(stereo_active),
+            "is_calibrated": bool(self.is_calibrated),
+            "calibration_failed": bool(self.calibration_failed),
+            "camera_degraded": bool(self.camera_degraded),
+            "degraded_reason": self.degraded_reason,
+            "valid_depth_ratio": round(self._valid_depth_ratio, 3),
+            "reason": self.cal_fail_reason,
+            "t_s": round(now_s, 3),
+        })
+        self.status_pub.publish(msg)
+
+    def _record_degraded_frame(self, reason: str) -> None:
+        self._bad_stereo_frames += 1
+        if self._bad_stereo_frames >= 4:
+            if not self.camera_degraded:
+                self.get_logger().warn(f"Stereo rock detection degraded ({reason}); handing over to ToF sensors.")
+            self.camera_degraded = True
+            self.degraded_reason = reason
+
     def _on_left(self, msg: Image) -> None:
-        img = self.bridge.imgmsg_to_cv2(msg, desired_encoding="mono8")
-        self.left_buf.append((self._stamp_to_sec(msg.header.stamp), msg.header.stamp, img))
+        self.left_buf.append((self._stamp_to_sec(msg.header.stamp), msg.header.stamp, msg))
         self._try_process_pair()
 
     def _on_right(self, msg: Image) -> None:
-        img = self.bridge.imgmsg_to_cv2(msg, desired_encoding="mono8")
-        self.right_buf.append((self._stamp_to_sec(msg.header.stamp), msg.header.stamp, img))
+        self.right_buf.append((self._stamp_to_sec(msg.header.stamp), msg.header.stamp, msg))
         self._try_process_pair()
 
     def _try_process_pair(self) -> None:
+        if self.sim_cal_failure or self.calibration_failed:
+            return
         if not self.left_buf or not self.right_buf:
             return
 
         # Match newest left frame with closest right frame within max_sync_dt
-        t_l, stamp_l, img_l = self.left_buf[-1]
+        t_l, stamp_l, msg_l = self.left_buf[-1]
         if self.last_proc_t > 0.0 and (t_l - self.last_proc_t) < self.min_period_s:
             return
 
@@ -302,9 +362,16 @@ class StereoDepthCalibratorNode(Node):
         if abs(best_r[0] - t_l) > self.max_sync_dt:
             return
         self.last_proc_t = t_l
-        img_r = best_r[2]
+        self.last_rx_s = self.get_clock().now().nanoseconds * 1e-9
+        img_l = self.bridge.imgmsg_to_cv2(msg_l, desired_encoding="mono8")
+        img_r = self.bridge.imgmsg_to_cv2(best_r[2], desired_encoding="mono8")
 
         h_full, w_full = img_l.shape[:2]
+        if self.is_calibrated and self.calib_size != (w_full, h_full):
+            self.calibration_failed = True
+            self.cal_fail_reason = "resolution_mismatch"
+            self.get_logger().error("Camera resolution differs from calibration; engaging ToF fallback.")
+            return
         if self.is_calibrated and self.calib_size == (w_full, h_full):
             img_l = cv2.remap(img_l, self.map1_l, self.map2_l, cv2.INTER_LINEAR)
             img_r = cv2.remap(img_r, self.map1_r, self.map2_r, cv2.INTER_LINEAR)
@@ -315,7 +382,12 @@ class StereoDepthCalibratorNode(Node):
 
         # Photometric gain matching + optional CLAHE for low-texture / backlit sand
         mean_l = float(np.mean(left_s))
+        std_l = float(np.std(left_s))
         mean_r = max(1.0, float(np.mean(right_s)))
+        if mean_l < 10.0 or mean_l > 248.0 or std_l < 4.5 or float(np.std(right_s)) < 4.5:
+            self._valid_depth_ratio = 0.0
+            self._record_degraded_frame("poor_image_contrast_or_exposure")
+            return
         if abs(mean_l - mean_r) > 4.0:
             gain = np.clip(mean_l / mean_r, 0.75, 1.35)
             right_s = np.clip(right_s.astype(np.float32) * gain, 0, 255).astype(np.uint8)
@@ -330,6 +402,18 @@ class StereoDepthCalibratorNode(Node):
         cx_full = self.cx if self.cx is not None else (w_full * 0.5)
         cy_full = self.cy if self.cy is not None else (h_full * 0.5)
         fx, fy, cx, cy = fx_full * sx, fy_full * sy, cx_full * sx, cy_full * sy
+
+        rect_msg = self.bridge.cv2_to_imgmsg(left_s, encoding="mono8")
+        rect_msg.header.stamp = stamp_l
+        rect_msg.header.frame_id = "stereo_left_optical_frame"
+        info = CameraInfo()
+        info.header = rect_msg.header
+        info.width, info.height = w, h
+        info.k = [fx, 0., cx, 0., fy, cy, 0., 0., 1.]
+        info.d = [0.] * 5
+        info.distortion_model = "plumb_bob"
+        self.rect_info_pub.publish(info)
+        self.rect_pub.publish(rect_msg)
 
         y0 = max(0, min(h - 16, int(round(h * self.roi_y_frac))))
         left_roi = left_s[y0:h, :]
@@ -347,17 +431,26 @@ class StereoDepthCalibratorNode(Node):
 
         # Tighten max scan range during fast angular turns to prevent motion-skew noise
         eff_max_depth = min(self.max_depth, 2.8) if abs(self.rover_wz) > 0.65 else self.max_depth
-        valid = (disp_f > 1.2) & (conf_map >= 65.0)
+        valid = (disp_f > 1.2) & (conf_map >= 45.0)
         depth_roi = np.zeros_like(disp_f, dtype=np.float32)
         depth_roi[valid] = (fx * self.baseline) / disp_f[valid]
         in_range = valid & (depth_roi >= self.min_depth) & (depth_roi <= eff_max_depth)
+        self._valid_depth_ratio = float(np.count_nonzero(in_range)) / max(1, in_range.size)
+        if self._valid_depth_ratio < 0.03:
+            self._record_degraded_frame("low_stereo_depth_density")
+            return
+        self._bad_stereo_frames = 0
+        if self.camera_degraded:
+            self.get_logger().info("Stereo rock detection recovered; resuming Stereo + ToF fusion.")
+        self.camera_degraded = False
+        self.degraded_reason = "ok"
 
         # Publish full-ROI uint16 millimeter depth image for VO & RViz inspection
         depth_mm = np.zeros((h, w), dtype=np.uint16)
         depth_mm[y0:h, :][in_range] = np.clip(depth_roi[in_range] * 1000.0, 0, 65535).astype(np.uint16)
         depth_msg = self.bridge.cv2_to_imgmsg(depth_mm, encoding="16UC1")
         depth_msg.header.stamp = stamp_l
-        depth_msg.header.frame_id = "stereo_left_link"
+        depth_msg.header.frame_id = "stereo_left_optical_frame"
         self.depth_pub.publish(depth_msg)
 
         # Subsample ROI by stride=2 using cached pixel ray LUTs
@@ -394,8 +487,8 @@ class StereoDepthCalibratorNode(Node):
         y_base = self.cam_y + y_r
         z_base = self.cam_z - sp * x_link + cp * z_r
 
-        # Reject points on the rover's own front conveyor/chassis (x_base <= 0.60 m) or out-of-height bounds
-        keep = (x_base > 0.60) & (z_base > -0.22) & (z_base < 0.55)
+        # Reject points on the rover's own front conveyor/chassis (x_base <= 0.52 m) or out-of-height bounds
+        keep = (x_base > 0.52) & (z_base > -0.22) & (z_base < 0.55)
         if not np.any(keep):
             return
         pts_xyz = np.stack([x_base[keep], y_base[keep], z_base[keep]], axis=-1).astype(np.float32)
@@ -410,8 +503,8 @@ class StereoDepthCalibratorNode(Node):
 
         h_rel = pts_xyz @ self._plane_normal + self._plane_d
 
-        # Keep obstacles (+6.5cm .. +48cm, excluding tall wall rails/gantry) & craters (<-4.2cm), plus 1-in-6 ground points
-        is_obstacle = ((h_rel > 0.065) & (h_rel <= 0.48)) | (h_rel < -0.042)
+        # Keep obstacles (+6.5cm .. +40cm, excluding tall wall rails/gantry) & craters (<-4.2cm), plus 1-in-6 ground points
+        is_obstacle = ((h_rel > 0.065) & (h_rel <= 0.40)) | (h_rel < -0.042)
         is_ground = (h_rel >= -0.042) & (h_rel <= 0.065)
         ground_idx = np.flatnonzero(is_ground)[::6]
         obs_idx = np.flatnonzero(is_obstacle)
@@ -424,12 +517,15 @@ class StereoDepthCalibratorNode(Node):
             pts_xyz[sel_idx, 1],
             h_rel[sel_idx],
             pts_conf[sel_idx],
+            pts_xyz[sel_idx, 2],
+            np.full(sel_idx.size, np.linalg.norm(self._plane_normal[:2]) / max(.01, self._plane_normal[2])),
         ]).astype(np.float32)
 
         header = Header()
         header.stamp = stamp_l
         header.frame_id = "base_footprint"
         self.cloud_pub.publish(self._pack_xyzi_cloud(header, out_xyzi))
+        self.last_depth_pub_s = self.get_clock().now().nanoseconds * 1e-9
 
         plane_msg = Float32MultiArray()
         plane_msg.data = [
@@ -451,10 +547,12 @@ class StereoDepthCalibratorNode(Node):
             PointField(name="y", offset=4, datatype=PointField.FLOAT32, count=1),
             PointField(name="z", offset=8, datatype=PointField.FLOAT32, count=1),
             PointField(name="intensity", offset=12, datatype=PointField.FLOAT32, count=1),
+            PointField(name="elevation", offset=16, datatype=PointField.FLOAT32, count=1),
+            PointField(name="slope", offset=20, datatype=PointField.FLOAT32, count=1),
         ]
         msg.is_bigendian = False
-        msg.point_step = 16
-        msg.row_step = 16 * msg.width
+        msg.point_step = 24
+        msg.row_step = msg.point_step * msg.width
         msg.is_dense = True
         msg.data = np.ascontiguousarray(pts, dtype=np.float32).tobytes()
         return msg

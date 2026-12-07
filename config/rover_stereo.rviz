@@ -61,6 +61,46 @@ Visualization Manager:
       Name: GapConfidenceMarkers
       Topic:
         Value: /stereo/gap_markers
+    - Class: rviz_default_plugins/LaserScan
+      Enabled: true
+      Name: ToF_FrontLeft_4m
+      Topic:
+        Value: /tof/front_left
+      Size (m): 0.04
+      Color: 0; 200; 255
+      Style: Spheres
+    - Class: rviz_default_plugins/LaserScan
+      Enabled: true
+      Name: ToF_FrontRight_4m
+      Topic:
+        Value: /tof/front_right
+      Size (m): 0.04
+      Color: 0; 200; 255
+      Style: Spheres
+    - Class: rviz_default_plugins/LaserScan
+      Enabled: true
+      Name: ToF_SideLeft_2m
+      Topic:
+        Value: /tof/left
+      Size (m): 0.04
+      Color: 180; 80; 255
+      Style: Spheres
+    - Class: rviz_default_plugins/LaserScan
+      Enabled: true
+      Name: ToF_SideRight_2m
+      Topic:
+        Value: /tof/right
+      Size (m): 0.04
+      Color: 180; 80; 255
+      Style: Spheres
+    - Class: rviz_default_plugins/LaserScan
+      Enabled: true
+      Name: ToF_Rear_2m
+      Topic:
+        Value: /tof/rear
+      Size (m): 0.04
+      Color: 255; 140; 0
+      Style: Spheres
     - Class: rviz_default_plugins/Image
       Enabled: true
       Name: OV9281_Left_Camera

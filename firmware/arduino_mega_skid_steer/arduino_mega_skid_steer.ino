@@ -17,6 +17,7 @@
  */
 
 #include <Arduino.h>
+#include <Servo.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -48,6 +49,12 @@
 // Physical Emergency Stop Pin (wired NC to GND with INPUT_PULLUP: HIGH = triggered/open)
 #define ESTOP_PIN         30
 #define ESTOP_ACTIVE_HIGH 1   // 1 if NC switch opens to HIGH on press; 0 if NO switch pulls LOW
+
+// Configure only after checking actual wiring and servo travel. -1 disables output.
+#define HINGE_SERVO_PIN -1
+#define HINGE_RAISED_US 0
+#define HINGE_LOWERED_US 0
+Servo hinge_servo;
 
 // ======================== CALIBRATION PARAMETERS ========================
 // UNCALIBRATED DEFAULTS (0 = disabled until calibrated on physical rover via Test 1 & 2)
@@ -237,6 +244,31 @@ void processSerialLine(char *line) {
     tok = strtok(NULL, ",");
     if (!tok) return;
     float wz = atof(tok);
+    tok = strtok(NULL, ",");
+    float conveyor = tok ? atof(tok) : 0.0f;
+    tok = strtok(NULL, ",");
+    bool dump = tok && atoi(tok) != 0;
+    tok = strtok(NULL, ",");
+    float hinge = tok ? atof(tok) : 0.0f;
+    if (!isfinite(vx) || !isfinite(wz) || !isfinite(hinge) || !isfinite(conveyor)) {
+      stopAllMotors();
+      return;
+    }
+    // Conveyor/hopper drivers are not wired in this encoder firmware.
+    // Never silently accept an unsupported excavation command.
+    if (fabsf(conveyor) > .001f || dump) {
+      stopAllMotors();
+      Serial.println("ERR,EXCAVATION_IO_UNCONFIGURED");
+      return;
+    }
+    if (hinge_servo.attached() && !estop_latched) {
+      float position = constrain(hinge, 0.0f, 1.0f);
+      hinge_servo.writeMicroseconds((int)(HINGE_RAISED_US + position * (HINGE_LOWERED_US - HINGE_RAISED_US)));
+    } else if (fabsf(hinge) > .001f) {
+      stopAllMotors();
+      Serial.println("ERR,HINGE_SERVO_UNCONFIGURED");
+      return;
+    }
 
     last_cmd_ms = millis();
     if (estop_latched || !encodersCalibrated()) {
@@ -316,6 +348,11 @@ void pollSerial() {
 
 // =============================== SETUP & LOOP ===========================
 void setup() {
+  if (HINGE_SERVO_PIN >= 0 && HINGE_RAISED_US >= 500 && HINGE_RAISED_US <= 2500 &&
+      HINGE_LOWERED_US >= 500 && HINGE_LOWERED_US <= 2500) {
+    hinge_servo.attach(HINGE_SERVO_PIN);
+    hinge_servo.writeMicroseconds(HINGE_RAISED_US);
+  }
   Serial.begin(SERIAL_BAUD);
 
   pinMode(FL_RPWM_PIN, OUTPUT); pinMode(FL_LPWM_PIN, OUTPUT);
@@ -428,7 +465,8 @@ void loop() {
     Serial.print("TEL,");
     Serial.print(v_enc, 4); Serial.print(",");
     Serial.print(w_enc, 4); Serial.print(",");
-    Serial.print("0.80,0.80,0.20,0.20,0.00,0.00,9.81,0.00,0.00,0.00,");
-    Serial.print(estop_i); Serial.println(",0.00,0.00");
+    // Unsupported sensors are invalid, never fabricated healthy measurements.
+    Serial.print("nan,nan,nan,nan,nan,nan,nan,nan,nan,nan,");
+    Serial.print(estop_i); Serial.println(",nan,nan");
   }
 }

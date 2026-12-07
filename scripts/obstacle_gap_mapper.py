@@ -49,7 +49,7 @@ class ObstacleGapMapperNode(Node):
     ARENA_H_M = 5.0
     RES_M = 0.05
     ROVER_HALF_W = 0.315
-    SIDE_CLEARANCE = 0.025
+    SIDE_CLEARANCE = 0.165
 
     def __init__(self) -> None:
         super().__init__("obstacle_gap_mapper")
@@ -57,22 +57,39 @@ class ObstacleGapMapperNode(Node):
         self.declare_parameter("spawn_world_x", 1.00)
         self.declare_parameter("spawn_world_y", 3.25)
         self.declare_parameter("max_scan_range_m", 4.50)
+        self.declare_parameter("clear_free_space", True)
         self.declare_parameter("enforce_arena_bounds", True)
+        self.declare_parameter("rock_inflation_m", 0.38)
+        self.declare_parameter("crater_inflation_m", 0.46)
 
         self.spawn_x = float(self.get_parameter("spawn_world_x").value)
         self.spawn_y = float(self.get_parameter("spawn_world_y").value)
         self.max_scan_range = float(self.get_parameter("max_scan_range_m").value)
+        self.clear_free_space = bool(self.get_parameter("clear_free_space").value)
         self.enforce_bounds = bool(self.get_parameter("enforce_arena_bounds").value)
 
         self.nx = int(round(self.ARENA_W_M / self.RES_M))
         self.ny = int(round(self.ARENA_H_M / self.RES_M))
+        self._grid_x = (np.arange(self.nx, dtype=np.float32) + 0.5) * self.RES_M
+        self._grid_y = (np.arange(self.ny, dtype=np.float32) + 0.5) * self.RES_M
 
         # Probabilistic Log-Odds occupancy & EMA elevation grids
         self.log_odds = np.zeros((self.ny, self.nx), dtype=np.float32)
         self.ema_z = np.zeros((self.ny, self.nx), dtype=np.float32)
         self.hit_count = np.zeros((self.ny, self.nx), dtype=np.int32)
+        self.observed = np.zeros((self.ny, self.nx), dtype=bool)
+        self.plane_slope = np.zeros((self.ny, self.nx), dtype=np.float32)
+        self.last_tof_hit_s = np.full((self.ny, self.nx), -100.0, dtype=np.float32)
+        self.last_cloud_stamp = None
+        self.last_cloud_rx_s: float = -10.0
+        self.last_tof_stamp = None
+        self.last_tof_rx_s: float = -10.0
+        self.camera_cal_failed = False
+        self.camera_degraded = False
+        self._cloud_fresh = False
 
         self.rover_world = (self.spawn_x, self.spawn_y, 0.0)
+        self.rover_roll = 0.0
         self.rover_pitch = 0.0
         self.rover_wz = 0.0
         self.has_filtered_odom = False
@@ -82,10 +99,16 @@ class ObstacleGapMapperNode(Node):
         self.create_subscription(Odometry, "odom", self._on_raw_odom, 20)
         self.create_subscription(Imu, "imu", self._on_imu, 20)
         self.create_subscription(PointCloud2, "stereo/depth_points", self._on_cloud, 5)
+        self.create_subscription(String, "stereo/status", self._on_stereo_status, 5)
         self.create_subscription(LaserScan, "sharp_ir/front_left", lambda m: self._on_sharp_front(m, +0.175), 5)
         self.create_subscription(LaserScan, "sharp_ir/front_right", lambda m: self._on_sharp_front(m, -0.175), 5)
         self.create_subscription(LaserScan, "sharp_ir/crater_left", lambda m: self._on_sharp_crater(m, +0.135), 5)
         self.create_subscription(LaserScan, "sharp_ir/crater_right", lambda m: self._on_sharp_crater(m, -0.135), 5)
+        self.create_subscription(LaserScan, "tof/front_left", lambda m: self._on_tof(m, 0.303, +0.158, 0.140, 0.0, 4.00), 10)
+        self.create_subscription(LaserScan, "tof/front_right", lambda m: self._on_tof(m, 0.303, -0.158, 0.140, 0.0, 4.00), 10)
+        self.create_subscription(LaserScan, "tof/left", lambda m: self._on_tof(m, 0.000, +0.200, 0.140, 0.5 * math.pi, 2.00), 10)
+        self.create_subscription(LaserScan, "tof/right", lambda m: self._on_tof(m, 0.000, -0.200, 0.140, -0.5 * math.pi, 2.00), 10)
+        self.create_subscription(LaserScan, "tof/rear", lambda m: self._on_tof(m, -0.300, 0.000, 0.134, math.pi, 2.00), 10)
 
         self.costmap_pub = self.create_publisher(OccupancyGrid, "stereo/costmap", 5)
         self.terrain_pub = self.create_publisher(UInt8MultiArray, "stereo/terrain_layers", 5)
@@ -93,14 +116,16 @@ class ObstacleGapMapperNode(Node):
         self.gaps_pub = self.create_publisher(String, "stereo/gap_candidates", 5)
 
         # Precompute morphology kernel & sealing thickness for fast 0.15 s map ticks
-        inflate_cells = int(math.ceil((self.ROVER_HALF_W + self.SIDE_CLEARANCE) / self.RES_M))
+        inflate_cells = int(math.ceil(float(self.get_parameter("rock_inflation_m").value) / self.RES_M))
         self._k_hard = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * inflate_cells + 1, 2 * inflate_cells + 1))
-        self._wall_cells = int(math.ceil(0.30 / self.RES_M))
+        crater_cells = int(math.ceil(float(self.get_parameter("crater_inflation_m").value) / self.RES_M))
+        self._k_crater = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * crater_cells + 1, 2 * crater_cells + 1))
+        self._wall_cells = inflate_cells
         self._min_gap_m = 2.0 * (self.ROVER_HALF_W + self.SIDE_CLEARANCE)
         self._seal_thickness = max(3, int(math.ceil(0.25 / self.RES_M)))
 
-        self.create_timer(0.15, self._publish_map_and_gaps)
-        self.get_logger().info("ObstacleGapMapper initialized (Log-Odds 2.5D + Sharp IR + OpenCV ESDF)")
+        self.create_timer(0.20, self._publish_map_and_gaps)
+        self.get_logger().info("ObstacleGapMapper initialized (Log-Odds 2.5D + 5x ToF + Sharp IR + OpenCV ESDF)")
 
     @staticmethod
     def _stamp_sec(stamp) -> float:
@@ -108,7 +133,16 @@ class ObstacleGapMapperNode(Node):
 
     def _on_imu(self, msg: Imu) -> None:
         q = msg.orientation
-        _, self.rover_pitch = yaw_pitch_from_quat(q.x, q.y, q.z, q.w)
+        if msg.orientation_covariance[0] >= 0.0 and q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w > .25:
+            sinr = 2.0 * (q.w * q.x + q.y * q.z)
+            cosr = 1.0 - 2.0 * (q.x * q.x + q.y * q.y)
+            self.rover_roll = math.atan2(sinr, cosr)
+            _, self.rover_pitch = yaw_pitch_from_quat(q.x, q.y, q.z, q.w)
+        else:
+            ax, ay, az = msg.linear_acceleration.x, msg.linear_acceleration.y, msg.linear_acceleration.z
+            if 6.5 < math.sqrt(ax*ax + ay*ay + az*az) < 13.5:
+                self.rover_roll = .9 * self.rover_roll + .1 * math.atan2(ay, az)
+                self.rover_pitch = .9 * self.rover_pitch + .1 * math.atan2(-ax, math.hypot(ay, az))
 
     def _on_filtered_odom(self, msg: Odometry) -> None:
         p = msg.pose.pose.position
@@ -118,6 +152,12 @@ class ObstacleGapMapperNode(Node):
         self.rover_world = (float(p.x), float(p.y), yaw)
         self.rover_wz = wz
         self.has_filtered_odom = True
+        # Only the ground physically occupied by the rover is known at startup.
+        dx = self._grid_x[None, :] - float(p.x)
+        dy = self._grid_y[:, None] - float(p.y)
+        cy, sy = math.cos(yaw), math.sin(yaw)
+        bx, by = cy * dx + sy * dy, -sy * dx + cy * dy
+        self.observed |= (np.abs(bx) < .48) & (np.abs(by) < .30)
         self._pose_history.append((self._stamp_sec(msg.header.stamp), float(p.x), float(p.y), yaw, wz))
 
     def _on_raw_odom(self, msg: Odometry) -> None:
@@ -171,9 +211,21 @@ class ObstacleGapMapperNode(Node):
             self.log_odds[iy, ix] = float(np.clip(self.log_odds[iy, ix] + delta_lo, -4.0, 6.0))
             self.ema_z[iy, ix] = 0.45 * z_rel + 0.55 * self.ema_z[iy, ix]
             self.hit_count[iy, ix] += 1
+            self.observed[iy, ix] = True
+            last_tof_hit = getattr(self, "last_tof_hit_s", None)
+            if last_tof_hit is not None and delta_lo > 0.0:
+                last_tof_hit[iy, ix] = self.get_clock().now().nanoseconds * 1e-9
 
     def _on_sharp_front(self, msg: LaserScan, y_mount: float) -> None:
         # Ignore < 0.12 m (Sharp GP2Y0A21YK0F non-monotonic deadband) & > 0.76 m
+        if self.clear_free_space and msg.ranges and any(math.isinf(r) or r > 0.76 for r in msg.ranges):
+            rx, ry, ryaw = self.rover_world
+            cy, sy_r = math.cos(ryaw), math.sin(ryaw)
+            ox = rx + cy * 0.32 - sy_r * y_mount
+            oy = ry + sy_r * 0.32 + cy * y_mount
+            wx = rx + cy * (0.32 + 0.72) - sy_r * y_mount
+            wy = ry + sy_r * (0.32 + 0.72) + cy * y_mount
+            self._mark_free_rays(rx, ry, ryaw, np.array([wx], np.float32), np.array([wy], np.float32), origin_xy=(ox, oy), source="tof")
         vals = [r for r in msg.ranges if 0.12 <= r <= 0.76]
         if not vals:
             return
@@ -194,10 +246,181 @@ class ObstacleGapMapperNode(Node):
             horiz = r_meas * math.cos(eff_pitch)
             self._inject_world_hit(0.32 + horiz, y_mount, -0.10, +1.05)
 
+    def _on_stereo_status(self, msg: String) -> None:
+        try:
+            d = json.loads(msg.data)
+            self.camera_cal_failed = bool(d.get("calibration_failed", False))
+            self.camera_degraded = bool(d.get("camera_degraded", False))
+        except Exception:
+            pass
+
+    def _on_tof(self, msg: LaserScan, sx: float, sy: float, sz: float, syaw: float, max_r: float) -> None:
+        if not msg.ranges:
+            return
+        t_scan = self._stamp_sec(msg.header.stamp)
+        now_s = self.get_clock().now().nanoseconds * 1e-9
+        if t_scan <= 0.0:
+            t_scan = now_s
+        if now_s - t_scan > 0.8 or now_s < t_scan - 0.1:
+            return
+        self.last_tof_stamp = msg.header.stamp
+        self.last_tof_rx_s = now_s
+        rx, ry, ryaw, wz_at_t = self._interpolate_pose(t_scan)
+
+        ranges = np.asarray(msg.ranges, dtype=np.float32)
+        n_rays = ranges.size
+        angles = msg.angle_min + np.arange(n_rays, dtype=np.float32) * msg.angle_increment
+        theta = syaw + angles
+        cos_t = np.cos(theta)
+        sin_t = np.sin(theta)
+
+        range_min = max(0.03, float(msg.range_min))
+        eff_max = min(max_r, float(msg.range_max) if msg.range_max > 0.1 else max_r)
+        finite_pos = np.isfinite(ranges) & (ranges >= range_min)
+        is_hit = finite_pos & (ranges < eff_max - 0.06)
+        is_clear_open = (np.isinf(ranges) & (ranges > 0.0)) | (finite_pos & (ranges >= eff_max - 0.06))
+        valid_ray = is_hit | is_clear_open
+        if not np.any(valid_ray):
+            return
+
+        r_ray = np.where(is_hit, ranges, min(eff_max - 0.08, self.max_scan_range)).astype(np.float32)
+        cy, sy_r = math.cos(ryaw), math.sin(ryaw)
+        ox = rx + cy * sx - sy_r * sy
+        oy = ry + sy_r * sx + cy * sy
+
+        # Sensor-ray endpoints in base_footprint then world frame
+        bx = sx + r_ray * cos_t
+        by = sy + r_ray * sin_t
+        wx = rx + cy * bx - sy_r * by
+        wy = ry + sy_r * bx + cy * by
+
+        if self.clear_free_space:
+            self._mark_free_rays(
+                rx, ry, ryaw,
+                wx[valid_ray], wy[valid_ray],
+                origin_xy=(ox, oy),
+                stop_short=is_hit[valid_ray],
+                source="tof",
+            )
+
+        if np.any(is_hit):
+            # Pitch/roll compensation: reject rays that dip onto flat sand bed
+            z_hit = sz + r_ray * (-cos_t * math.sin(self.rover_pitch) + sin_t * math.sin(self.rover_roll))
+            hit_keep = is_hit & (z_hit >= 0.045)
+            if self.enforce_bounds:
+                hit_keep &= (wx > 0.35) & (wx < 8.65) & (wy > 0.35) & (wy < 4.65)
+            else:
+                hit_keep &= (wx > 0.05) & (wx < self.ARENA_W_M - 0.05) & (wy > 0.05) & (wy < self.ARENA_H_M - 0.05)
+            if np.any(hit_keep):
+                ix = np.clip((wx[hit_keep] / self.RES_M).astype(np.int32), 0, self.nx - 1)
+                iy = np.clip((wy[hit_keep] / self.RES_M).astype(np.int32), 0, self.ny - 1)
+                cells = np.unique(iy.astype(np.int64) * self.nx + ix.astype(np.int64))
+                uy, ux = np.divmod(cells, self.nx)
+                camera_live = (
+                    (not self.camera_cal_failed)
+                    and (not getattr(self, "camera_degraded", False))
+                    and ((now_s - self.last_cloud_rx_s) < 1.2)
+                )
+                turn_scale = 0.65 if abs(wz_at_t) > 0.70 else 1.0
+                delta_lo = (1.05 if camera_live else 1.25) * turn_scale
+                np.add.at(self.log_odds, (uy, ux), delta_lo)
+                np.clip(self.log_odds, -4.0, 6.0, out=self.log_odds)
+                self.ema_z[uy, ux] = 0.45 * 0.14 + 0.55 * self.ema_z[uy, ux]
+                np.add.at(self.hit_count, (uy, ux), 1)
+                self.observed[uy, ux] = True
+                last_tof_hit = getattr(self, "last_tof_hit_s", None)
+                if last_tof_hit is not None:
+                    last_tof_hit[uy, ux] = now_s
+
+    def _mark_free_rays(self, rx: float, ry: float, ryaw: float,
+                        wx: np.ndarray, wy: np.ndarray,
+                        origin_xy: Tuple[float, float] = None,
+                        stop_short: np.ndarray = None,
+                        source: str = "camera") -> None:
+        """Mark cells between the camera and each depth return as observed-free.
+
+        A depth camera only returns points on visible surfaces, so the straight line
+        from the camera to a return is known free up to that surface. Without this
+        clearing step the forward corridor stays ``-1`` (unknown) and a conservative
+        local planner has no executable trajectory, leaving the rover deadlocked at
+        its start pose.
+
+        Free space also receives negative log-odds evidence. Merely flipping the
+        ``observed`` flag is not enough: a stale/motion-smeared obstacle hypothesis
+        would stay in the log-odds grid and keep the hard mask sealed even while the
+        rover looks straight through it. Depressing those cells is the same
+        observation-based clearing used for ground returns, applied along the ray.
+        """
+        if wx.size == 0:
+            return
+
+        # Bound per-frame work for i3 CPU while keeping the ray fan dense enough to cover the FOV.
+        max_rays = 600
+        if wx.size > max_rays:
+            sel = np.linspace(0, wx.size - 1, max_rays).astype(np.int32)
+            wx, wy = wx[sel], wy[sel]
+
+        # Depth points are expressed in base_link; origin projects the sensor to ground.
+        if origin_xy is None:
+            ox = rx + 0.34 * math.cos(ryaw)
+            oy = ry + 0.34 * math.sin(ryaw)
+        else:
+            ox, oy = origin_xy
+        dx, dy = wx - ox, wy - oy
+        dist = np.hypot(dx, dy)
+        keep = dist > 0.02
+        dx, dy, dist = dx[keep], dy[keep], dist[keep]
+        if stop_short is not None:
+            stop_short = np.asarray(stop_short, dtype=bool)[keep]
+        if dist.size == 0:
+            return
+
+        clear_dist = np.minimum(dist, self.max_scan_range)
+        n = max(1, int(math.ceil(float(clear_dist.max()) / self.RES_M)))
+        frac = np.arange(1, n + 1, dtype=np.float32) / n
+        t = frac[None, :] * (clear_dist / dist)[:, None]
+
+        px = ox + t * dx[:, None]
+        py = oy + t * dy[:, None]
+        gx = np.floor(px / self.RES_M).astype(np.int32)
+        gy = np.floor(py / self.RES_M).astype(np.int32)
+        # Stop half a cell short of obstacle returns so endpoints are not cleared; open rays clear fully.
+        short_mask = (1.0 - 0.5 * self.RES_M / dist)[:, None]
+        if stop_short is None:
+            valid = t < short_mask
+        else:
+            valid = np.where(stop_short[:, None], t < short_mask, t <= 1.001)
+        valid &= (gx >= 0) & (gx < self.nx) & (gy >= 0) & (gy < self.ny)
+        vgx, vgy = gx[valid].astype(np.int64), gy[valid].astype(np.int64)
+        if vgx.size == 0:
+            return
+        self.observed[vgy, vgx] = True
+
+        log_odds = getattr(self, "log_odds", None)
+        if log_odds is not None:
+            # Apply at most one negative update per cell per frame (rays overlap heavily).
+            cells = np.unique(vgy * self.nx + vgx)
+            uy, ux = np.divmod(cells, self.nx)
+            last_tof_hit = getattr(self, "last_tof_hit_s", None)
+            if source == "camera" and last_tof_hit is not None:
+                clock_fn = getattr(self, "get_clock", None)
+                now_s = clock_fn().now().nanoseconds * 1e-9 if clock_fn is not None else 0.0
+                unprotected = (now_s - last_tof_hit[uy, ux]) >= 1.8
+                uy, ux = uy[unprotected], ux[unprotected]
+            if uy.size > 0:
+                np.subtract.at(log_odds, (uy, ux), 0.35)
+                np.clip(log_odds, -4.0, 6.0, out=log_odds)
+                hit_count = getattr(self, "hit_count", None)
+                if hit_count is not None:
+                    hit_count[log_odds <= 0.20] = 0
+
     def _on_cloud(self, msg: PointCloud2) -> None:
         if msg.width == 0:
             return
         t_cloud = self._stamp_sec(msg.header.stamp)
+        now_s = self.get_clock().now().nanoseconds * 1e-9
+        if now_s - t_cloud > .8 or now_s < t_cloud:
+            return
         rx, ry, ryaw, wz_at_t = self._interpolate_pose(t_cloud)
 
         stride = max(3, msg.point_step // 4)
@@ -214,12 +437,22 @@ class ObstacleGapMapperNode(Node):
         else:
             inside = (wx > 0.05) & (wx < self.ARENA_W_M - 0.05) & (wy > 0.05) & (wy < self.ARENA_H_M - 0.05)
 
-        wx, wy, wh, wconf = wx[inside], wy[inside], pts_h[inside], pts_conf[inside]
+        slopes = raw[:, 5] if stride >= 6 else np.zeros_like(pts_h)
+        inside &= np.all(np.isfinite(raw), axis=1)
+        wx, wy, wh, wconf, slopes = wx[inside], wy[inside], pts_h[inside], pts_conf[inside], slopes[inside]
         if wx.size == 0:
             return
 
+        if self.clear_free_space:
+            self._mark_free_rays(rx, ry, ryaw, wx, wy)
+
         ix = np.clip((wx / self.RES_M).astype(np.int32), 0, self.nx - 1)
         iy = np.clip((wy / self.RES_M).astype(np.int32), 0, self.ny - 1)
+
+        self.last_cloud_stamp = msg.header.stamp
+        self.last_cloud_rx_s = now_s
+        self.observed[iy, ix] = True
+        self.plane_slope[iy, ix] = slopes
 
         # Downweight updates slightly during very fast spins to prevent blur
         turn_scale = 0.55 if abs(wz_at_t) > 0.70 else 1.0
@@ -235,17 +468,43 @@ class ObstacleGapMapperNode(Node):
 
         is_gnd = ~is_obs
         if np.any(is_gnd):
-            np.add.at(self.log_odds, (iy[is_gnd], ix[is_gnd]), -0.45 * turn_scale * wconf[is_gnd])
-            self.ema_z[iy[is_gnd], ix[is_gnd]] = (
-                0.25 * wh[is_gnd] + 0.75 * self.ema_z[iy[is_gnd], ix[is_gnd]]
-            )
+            iy_g, ix_g = iy[is_gnd], ix[is_gnd]
+            last_tof_hit = getattr(self, "last_tof_hit_s", None)
+            if last_tof_hit is not None:
+                unprot_g = (now_s - last_tof_hit[iy_g, ix_g]) >= 1.8
+                iy_g, ix_g = iy_g[unprot_g], ix_g[unprot_g]
+                gnd_w = wconf[is_gnd][unprot_g]
+                gnd_h = wh[is_gnd][unprot_g]
+            else:
+                gnd_w = wconf[is_gnd]
+                gnd_h = wh[is_gnd]
+            if iy_g.size > 0:
+                np.add.at(self.log_odds, (iy_g, ix_g), -0.45 * turn_scale * gnd_w)
+                self.ema_z[iy_g, ix_g] = (
+                    0.25 * gnd_h + 0.75 * self.ema_z[iy_g, ix_g]
+                )
 
         np.clip(self.log_odds, -4.0, 6.0, out=self.log_odds)
         self.hit_count[self.log_odds <= 0.20] = 0
 
     def _cluster_obstacles(self) -> Tuple[List[dict], np.ndarray]:
         """C++ OpenCV connectedComponentsWithStats clustering (< 0.1 ms)."""
-        obs_binary = ((self.log_odds >= 2.00) & (self.hit_count >= 3)).astype(np.uint8)
+        tof_only = (
+            getattr(self, "camera_cal_failed", False)
+            or getattr(self, "camera_degraded", False)
+            or not getattr(self, "_cloud_fresh", True)
+        )
+        clock_fn = getattr(self, "get_clock", None)
+        now_s = clock_fn().now().nanoseconds * 1e-9 if clock_fn is not None else 0.0
+        last_tof_hit = getattr(self, "last_tof_hit_s", None)
+        if last_tof_hit is not None:
+            tof_confirmed = (self.log_odds >= 1.40) & (self.hit_count >= 2) & ((now_s - last_tof_hit) < 2.2)
+        else:
+            tof_confirmed = np.zeros_like(self.log_odds, dtype=bool)
+        if tof_only:
+            obs_binary = ((self.log_odds >= 1.40) & (self.hit_count >= 2)).astype(np.uint8)
+        else:
+            obs_binary = (((self.log_odds >= 2.00) & (self.hit_count >= 3)) | tof_confirmed).astype(np.uint8)
         num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(obs_binary, connectivity=8)
 
         rx, ry, _ = self.rover_world
@@ -253,7 +512,14 @@ class ObstacleGapMapperNode(Node):
 
         for lbl in range(1, num_labels):
             area = int(stats[lbl, cv2.CC_STAT_AREA])
-            if area < 4:
+            mask = (labels == lbl)
+            if np.any(tof_confirmed[mask]):
+                min_area = 1
+            elif tof_only:
+                min_area = 2
+            else:
+                min_area = 4
+            if area < min_area:
                 continue
             cx_cell, cy_cell = float(centroids[lbl, 0]), float(centroids[lbl, 1])
             mx = (cx_cell + 0.5) * self.RES_M
@@ -265,7 +531,6 @@ class ObstacleGapMapperNode(Node):
             if rad > 0.55:
                 rad = max(0.14, math.sqrt((area * self.RES_M * self.RES_M) / math.pi) + 0.04)
 
-            mask = (labels == lbl)
             hits = float(np.sum(self.hit_count[mask]))
             mean_z = float(np.mean(self.ema_z[mask]))
             is_crater = mean_z < -0.028
@@ -283,6 +548,8 @@ class ObstacleGapMapperNode(Node):
 
     def _build_inflated_costmap(self, clusters: List[dict], obs_binary: np.ndarray) -> OccupancyGrid:
         hard_mask = cv2.dilate(obs_binary, self._k_hard) > 0
+        crater_mask = (obs_binary.astype(bool) & (self.ema_z < -.028)).astype(np.uint8)
+        hard_mask |= cv2.dilate(crater_mask, self._k_crater) > 0
 
         if self.enforce_bounds:
             wc = self._wall_cells
@@ -291,21 +558,9 @@ class ObstacleGapMapperNode(Node):
             hard_mask[:, :wc] = True
             hard_mask[:, -wc:] = True
 
-        # Explicitly seal any rock pair narrower than MIN_PASS_WIDTH (0.680 m)
-        hard_u8 = hard_mask.astype(np.uint8)
-        for i in range(len(clusters)):
-            for j in range(i + 1, len(clusters)):
-                a, b = clusters[i], clusters[j]
-                cdist = math.hypot(a["x"] - b["x"], a["y"] - b["y"])
-                if cdist < 1.65 and (cdist - (a["radius"] + b["radius"])) < self._min_gap_m:
-                    ax_i = int(np.clip(a["x"] / self.RES_M, 0, self.nx - 1))
-                    ay_i = int(np.clip(a["y"] / self.RES_M, 0, self.ny - 1))
-                    bx_i = int(np.clip(b["x"] / self.RES_M, 0, self.nx - 1))
-                    by_i = int(np.clip(b["y"] / self.RES_M, 0, self.ny - 1))
-                    cv2.line(hard_u8, (ax_i, ay_i), (bx_i, by_i), 1, thickness=self._seal_thickness)
-        hard_mask = hard_u8 > 0
-
-        # C++ Euclidean Distance Transform (ESDF) on free cells -> compact centering potential (0..68)
+        # hard_mask already dilates every occupied cell by ROVER_HALF_W + SIDE_CLEARANCE (0.35 m),
+        # which automatically seals gaps narrower than 0.70 m (> MIN_PASS_WIDTH 0.680 m) without
+        # falsely bridging wider navigable corridors between bounding-box approximations.
         free_u8 = (~hard_mask).astype(np.uint8)
         dist_m = cv2.distanceTransform(free_u8, cv2.DIST_L2, 3) * self.RES_M
         esdf_cost = np.clip((0.32 - dist_m) / 0.32, 0.0, 1.0) * 68.0
@@ -313,11 +568,11 @@ class ObstacleGapMapperNode(Node):
         # 2.5D Traversability slope/roughness penalty (0..22) on observed free cells
         gx = cv2.Sobel(self.ema_z, cv2.CV_32F, 1, 0, ksize=3) / (8.0 * self.RES_M)
         gy = cv2.Sobel(self.ema_z, cv2.CV_32F, 0, 1, ksize=3) / (8.0 * self.RES_M)
-        slope_mag = np.hypot(gx, gy)
+        slope_mag = np.maximum(np.hypot(gx, gy), self.plane_slope)
         mean_z3 = cv2.boxFilter(self.ema_z, cv2.CV_32F, (3, 3))
         mean_z2_3 = cv2.boxFilter(self.ema_z * self.ema_z, cv2.CV_32F, (3, 3))
         rough_m = np.sqrt(np.maximum(0.0, mean_z2_3 - mean_z3 * mean_z3))
-        observed = (np.abs(self.log_odds) >= 0.05) | (self.hit_count > 0)
+        observed = self.observed
         trav_penalty = np.where(
             observed,
             np.clip(
@@ -330,6 +585,7 @@ class ObstacleGapMapperNode(Node):
         )
         soft_cost = np.clip(esdf_cost + trav_penalty, 0.0, 94.0)
         grid_vals = np.round(soft_cost).astype(np.int8)
+        grid_vals[~observed] = -1
         grid_vals[hard_mask] = 100
 
         # Publish compact 4-channel terrain layer tensor (obs_conf, elev, slope, rough+crater)
@@ -353,7 +609,10 @@ class ObstacleGapMapperNode(Node):
         self.terrain_pub.publish(tmsg)
 
         msg = OccupancyGrid()
-        msg.header.stamp = self.get_clock().now().to_msg()
+        cloud_fresh = getattr(self, "_cloud_fresh", True) and not getattr(self, "camera_degraded", False)
+        active_stamp = self.last_cloud_stamp if (cloud_fresh and self.last_cloud_stamp is not None) else getattr(self, "last_tof_stamp", self.last_cloud_stamp)
+        if active_stamp is not None:
+            msg.header.stamp = active_stamp
         msg.header.frame_id = "world"
         msg.info.resolution = self.RES_M
         msg.info.width = self.nx
@@ -365,6 +624,16 @@ class ObstacleGapMapperNode(Node):
         return msg
 
     def _publish_map_and_gaps(self) -> None:
+        now_s = self.get_clock().now().nanoseconds * 1e-9
+        self._cloud_fresh = self.last_cloud_stamp is not None and (now_s - self.last_cloud_rx_s) < 1.2
+        tof_fresh = self.last_tof_stamp is not None and (now_s - self.last_tof_rx_s) < 1.2
+        if not self._cloud_fresh and not tof_fresh:
+            return
+        # Fade evidence that is no longer being re-observed. Motion smear during the
+        # initial in-place scan and stereo outliers otherwise accumulate into permanent
+        # ghost obstacles that eventually disconnect the whole arena.
+        self.log_odds *= 0.99
+        self.hit_count[self.log_odds <= 0.20] = 0
         clusters, obs_binary = self._cluster_obstacles()
         self.costmap_pub.publish(self._build_inflated_costmap(clusters, obs_binary))
         rx, ry, ryaw = self.rover_world

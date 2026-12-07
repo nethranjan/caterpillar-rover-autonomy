@@ -1,4 +1,4 @@
-"""Launch full autonomous stack on physical 4WD Rover (Intel i5 Mini PC, use_sim_time=false)."""
+"""Launch full autonomous stack on physical 4WD Rover (Intel i3/i5 Mini PC, use_sim_time=false)."""
 
 import os
 
@@ -43,20 +43,23 @@ def generate_launch_description():
         DeclareLaunchArgument("serial_port", default_value="/dev/ttyACM0"),
         DeclareLaunchArgument("max_speed", default_value="0.62"),
         DeclareLaunchArgument("enable_arduino", default_value="true"),
+        DeclareLaunchArgument("hardware_sync_verified", default_value="false"),
+        DeclareLaunchArgument("use_wls_filter", default_value="false"),
         DeclareLaunchArgument("berm_rel_x", default_value="1.00"),
         DeclareLaunchArgument("berm_rel_y", default_value="4.25"),
         DeclareLaunchArgument("deadline_sec", default_value="600.0"),
         DeclareLaunchArgument("max_cycles", default_value="2"),
         DeclareLaunchArgument("scan_for_aruco_lock", default_value="true"),
-        DeclareLaunchArgument("enable_route_memory", default_value="true"),
+        DeclareLaunchArgument("enable_route_memory", default_value="false"),
         DeclareLaunchArgument("initial_world_x", default_value="1.00"),
         DeclareLaunchArgument("initial_world_y", default_value="3.25"),
         DeclareLaunchArgument("initial_world_yaw", default_value="0.0"),
 
-        # Prevent OpenBLAS thread oversubscription across multi-process ROS 2 nodes on Intel i5
-        SetEnvironmentVariable(name="OMP_NUM_THREADS", value="2"),
+        # Prevent OpenBLAS / OpenCV thread oversubscription across multi-process ROS 2 nodes on Intel i3/i5
+        SetEnvironmentVariable(name="OMP_NUM_THREADS", value="1"),
         SetEnvironmentVariable(name="OPENBLAS_NUM_THREADS", value="1"),
         SetEnvironmentVariable(name="MKL_NUM_THREADS", value="1"),
+        SetEnvironmentVariable(name="OPENCV_FOR_THREADS_NUM", value="1"),
 
         Node(
             package="robot_state_publisher",
@@ -73,7 +76,8 @@ def generate_launch_description():
                 "left_device": left_cam_dev,
                 "right_device": right_cam_dev,
                 "calibration_file": calib_file,
-                "fps": 15,
+                "fps": 10,
+                "hardware_sync_verified": LaunchConfiguration("hardware_sync_verified"),
             }],
         ),
         Node(
@@ -93,7 +97,12 @@ def generate_launch_description():
             parameters=[{
                 "use_sim_time": False,
                 "calibration_file": calib_file,
-                "use_wls_filter": True,
+                "process_width": 320,
+                "process_height": 180,
+                "target_fps": 8.0,
+                "opencv_threads": 1,
+                "use_wls_filter": LaunchConfiguration("use_wls_filter"),
+                "require_calibrated": True,
             }],
         ),
         Node(

@@ -1,20 +1,9 @@
 #!/usr/bin/env python3
-"""
-Algorithm 5: Lazy Theta* Any-Angle Global Planner + Vectorized 3-Circle ESDF DWA
-File: theta_star_adaptive_dwa_planner.py
+"""Clearance-weighted A* routing with cost-preserving smoothing and braking-aware DWA.
 
-Upgrades for Real-World Rover + Intel i5 Mini PC:
-  1. Lazy Theta* Global Planner: delays Bresenham Line-of-Sight verification until
-     priority-queue pop (`_set_vertex`), cutting raycast checks 5x-8x while preserving
-     any-angle straight-line trajectories and factoring ESDF clearance along rays.
-  2. Inflated-Cell Escape Guarantee: if the rover clips an inflated costmap edge,
-     BFS/gradient stepping safely guides it back into free space without deadlock.
-  3. Vectorized 3-Circle Footprint DWA: simultaneously evaluates rear hopper (-0.14 m),
-     chassis center (0.0 m), and front conveyor (+0.14 m) in NumPy (< 0.4 ms/tick)
-     with smooth acceleration ramping to protect Rhino IG32 / BTS7960B hardware.
-  4. Pitch-Compensated Sharp IR Guard + Latched Safe Recovery (eliminates single-tick
-     ping-pong oscillation and acceleration-pitch false crater triggers).
-  5. Subscribes to `/odometry/filtered` (no `ground_truth/odom` dependency) and `/safety/estop`.
+The filename and callback names are retained for existing launch/route-memory users.
+Unknown cells may be considered for global exploration but cannot be executed by DWA.
+Every issued motion, including recovery, is checked against current observed terrain.
 """
 
 import heapq
@@ -42,6 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from route_memory_manager import RouteMemoryManager
 from route_replay_controller import RouteReplayController
 from route_validator import RouteValidator
+from navigation_core import plan_route, line_cost
 
 
 def normalize_angle(a: float) -> float:
@@ -56,7 +46,7 @@ def yaw_pitch_from_quat(x: float, y: float, z: float, w: float) -> Tuple[float, 
 
 
 class ThetaStarAdaptiveDwaNode(Node):
-    """Lazy Theta* global planner + vectorized full-envelope adaptive DWA controller."""
+    """Clearance-weighted global planner and footprint-aware local controller."""
 
     def __init__(self) -> None:
         super().__init__("theta_star_adaptive_dwa_planner")
@@ -68,7 +58,7 @@ class ThetaStarAdaptiveDwaNode(Node):
         self.declare_parameter("max_lin_accel", 1.60)
         self.declare_parameter("max_ang_accel", 3.60)
         pkg_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        self.declare_parameter("enable_route_memory", True)
+        self.declare_parameter("enable_route_memory", False)
         self.declare_parameter("route_memory_dir", os.path.join(pkg_root, "route_memory"))
         self.declare_parameter("map_id", "caterpillar_arena_9x5")
 
@@ -91,6 +81,7 @@ class ThetaStarAdaptiveDwaNode(Node):
         self.power_w = 0.0
         self.loc_uncertainty_m = 0.05
         self.goal_world: Optional[Tuple[float, float]] = None
+        self.goal_yaw: Optional[float] = None
         self.speed_limit = self.max_hw_speed
         self.torque_profile = "HIGH_SPEED_CRUISE"
         self.estop_active = False
@@ -114,6 +105,17 @@ class ThetaStarAdaptiveDwaNode(Node):
         self.sharp_min_fr = 0.80
         self.crater_max_cl = 0.22
         self.crater_max_cr = 0.22
+        self.tof_min_fl = 4.00
+        self.tof_min_fr = 4.00
+        self.tof_min_left = 2.00
+        self.tof_min_right = 2.00
+        self.tof_min_rear = 2.00
+        self.tof_raw_left = 2.00
+        self.tof_raw_right = 2.00
+        self.tof_raw_rear = 2.00
+        self.camera_ok = True
+        self.tof_ok = False
+        self._perception_mode = "INIT"
 
         self._cached_path: List[Tuple[float, float]] = []
         self._cached_plan_goal: Optional[Tuple[float, float]] = None
@@ -124,7 +126,12 @@ class ThetaStarAdaptiveDwaNode(Node):
         self._escape_vw = (0.0, 0.0)
         self.last_odom_s: Optional[float] = None
         self.last_costmap_s: Optional[float] = None
+        self.last_health_s = None
+        self.sensor_healthy = False
         self._stale_warn_s: float = -10.0
+        self._progress_xy = (self.spawn_x, self.spawn_y)
+        self._progress_s = 0.0
+        self._avoid_regions = []
 
         self.create_subscription(Odometry, "odometry/filtered", self._on_filtered_odom, 10)
         self.create_subscription(Odometry, "odom", self._on_raw_odom, 10)
@@ -144,6 +151,12 @@ class ThetaStarAdaptiveDwaNode(Node):
         self.create_subscription(LaserScan, "sharp_ir/front_right", self._on_sharp_fr, 5)
         self.create_subscription(LaserScan, "sharp_ir/crater_left", self._on_crater_cl, 5)
         self.create_subscription(LaserScan, "sharp_ir/crater_right", self._on_crater_cr, 5)
+        self.create_subscription(LaserScan, "tof/front_left", self._on_tof_fl, 10)
+        self.create_subscription(LaserScan, "tof/front_right", self._on_tof_fr, 10)
+        self.create_subscription(LaserScan, "tof/left", self._on_tof_left, 10)
+        self.create_subscription(LaserScan, "tof/right", self._on_tof_right, 10)
+        self.create_subscription(LaserScan, "tof/rear", self._on_tof_rear, 10)
+        self.create_subscription(String, "stereo/status", self._on_stereo_status, 5)
 
         self.cmd_pub = self.create_publisher(Twist, "cmd_vel", 10)
         self.path_pub = self.create_publisher(Path, "planned_path", 5)
@@ -151,10 +164,10 @@ class ThetaStarAdaptiveDwaNode(Node):
         self.route_status_pub = self.create_publisher(String, "route_memory/status", 10)
         self.torque_pub = self.create_publisher(String, "rover/torque_state", 5)
 
-        self.dt_ctrl = 0.08
+        self.dt_ctrl = 0.10
         self.create_timer(self.dt_ctrl, self._control_step)
         self.get_logger().info(
-            f"LazyThetaStar+DWA initialized (v_max={self.max_hw_speed:.2f} m/s, 3-circle ESDF DWA)"
+            f"ClearanceAStar+DWA initialized (v_max={self.max_hw_speed:.2f} m/s, 3-circle ESDF DWA)"
         )
 
     def _on_filtered_odom(self, msg: Odometry) -> None:
@@ -165,7 +178,7 @@ class ThetaStarAdaptiveDwaNode(Node):
         self.actual_vx = float(msg.twist.twist.linear.x)
         self.actual_wz = float(msg.twist.twist.angular.z)
         self.has_filtered_odom = True
-        self.last_odom_s = self.get_clock().now().nanoseconds * 1e-9
+        self.last_odom_s = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
 
     def _on_raw_odom(self, msg: Odometry) -> None:
         if self.has_filtered_odom:
@@ -176,11 +189,16 @@ class ThetaStarAdaptiveDwaNode(Node):
         self.rover_world = (self.spawn_x + p.x, self.spawn_y + p.y, yaw)
         self.actual_vx = float(msg.twist.twist.linear.x)
         self.actual_wz = float(msg.twist.twist.angular.z)
-        self.last_odom_s = self.get_clock().now().nanoseconds * 1e-9
+        self.last_odom_s = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
 
     def _on_imu(self, msg: Imu) -> None:
         q = msg.orientation
-        _, self.rover_pitch = yaw_pitch_from_quat(q.x, q.y, q.z, q.w)
+        if msg.orientation_covariance[0] >= 0.0 and q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w > .25:
+            _, self.rover_pitch = yaw_pitch_from_quat(q.x, q.y, q.z, q.w)
+        else:
+            ax, ay, az = msg.linear_acceleration.x, msg.linear_acceleration.y, msg.linear_acceleration.z
+            if 6.5 < math.sqrt(ax*ax + ay*ay + az*az) < 13.5:
+                self.rover_pitch = .9 * self.rover_pitch + .1 * math.atan2(-ax, math.hypot(ay, az))
 
     def _on_estop(self, msg: Bool) -> None:
         self.estop_active = bool(msg.data)
@@ -188,7 +206,7 @@ class ThetaStarAdaptiveDwaNode(Node):
     def _on_costmap(self, msg: OccupancyGrid) -> None:
         self.costmap = msg
         self.grid_np = np.array(msg.data, dtype=np.int8).reshape(msg.info.height, msg.info.width)
-        self.last_costmap_s = self.get_clock().now().nanoseconds * 1e-9
+        self.last_costmap_s = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
 
     def _on_terrain_layers(self, msg: UInt8MultiArray) -> None:
         dims = msg.layout.dim
@@ -200,13 +218,33 @@ class ThetaStarAdaptiveDwaNode(Node):
     def _on_slip_ratio(self, msg: Float32) -> None:
         self.slip_ratio = max(0.0, min(1.0, float(msg.data)))
 
+    def _on_stereo_status(self, msg: String) -> None:
+        try:
+            d = json.loads(msg.data)
+            if d.get("calibration_failed", False):
+                self.camera_ok = False
+        except Exception:
+            pass
+
     def _on_loc_health(self, msg: String) -> None:
         try:
             d = json.loads(msg.data)
-            odom_age = max(0.0, float(d.get("odom_age_s", 0.0)))
-            locked = bool(d.get("aruco_locked", True))
-            bias_ok = bool(d.get("gyro_bias_calibrated", True))
-            self.loc_uncertainty_m = (0.04 if locked else 0.18) + (0.12 if not bias_ok else 0.0) + 0.15 * odom_age
+            self.last_health_s = self.get_clock().now().nanoseconds * 1e-9
+            odom_ok = 0.0 <= float(d.get("odom_age_s", -1.0)) < 0.6
+            imu_ok = 0.0 <= float(d.get("imu_age_s", -1.0)) < 0.4
+            stereo_ok = bool(d.get("camera_ok", 0.0 <= float(d.get("stereo_age_s", -1.0)) < 0.8))
+            tof_ok = bool(d.get("tof_ok", 0.0 <= float(d.get("tof_age_s", -1.0)) < 0.8))
+            self.camera_ok = stereo_ok
+            self.tof_ok = tof_ok
+            self.sensor_healthy = odom_ok and imu_ok and (stereo_ok or tof_ok)
+            mode = str(d.get("perception_mode", "UNKNOWN"))
+            if mode != self._perception_mode:
+                self._perception_mode = mode
+                if mode == "TOF_ONLY_FALLBACK":
+                    self.get_logger().warn("Camera calibration/stream unavailable -> navigating with 5x ToF + IMU + Encoders!")
+                elif mode == "STEREO_TOF_FUSION":
+                    self.get_logger().info("Perception active: Stereo Cameras + 5x ToF + IMU + Encoders fused.")
+            self.loc_uncertainty_m = float(d.get("position_std_m", .5))
         except Exception:
             pass
 
@@ -257,6 +295,12 @@ class ThetaStarAdaptiveDwaNode(Node):
 
     def _on_goal(self, msg: PoseStamped) -> None:
         new_goal = (msg.pose.position.x, msg.pose.position.y)
+        q = msg.pose.orientation
+        q_norm = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w
+        if q_norm > 0.25:
+            self.goal_yaw, _ = yaw_pitch_from_quat(q.x, q.y, q.z, q.w)
+        else:
+            self.goal_yaw = None
         if new_goal != self.goal_world:
             self.goal_world = new_goal
             self._plan_tick = 0
@@ -300,6 +344,40 @@ class ThetaStarAdaptiveDwaNode(Node):
         else:
             self.crater_max_cl = 0.22
 
+    def _process_tof_scan(self, msg: LaserScan, sx: float, sy: float, syaw: float, max_r: float) -> Tuple[float, float]:
+        if not msg.ranges:
+            return max_r, max_r
+        r_min_lim = max(0.03, float(msg.range_min))
+        r_max_lim = min(max_r, float(msg.range_max) if msg.range_max > 0.1 else max_r) - 0.03
+        raw_min = max_r
+        interior_min = max_r
+        for i, r in enumerate(msg.ranges):
+            if not math.isfinite(r) or r < r_min_lim or r > r_max_lim:
+                continue
+            if r < raw_min:
+                raw_min = r
+            theta = syaw + msg.angle_min + i * msg.angle_increment
+            bx = sx + r * math.cos(theta)
+            by = sy + r * math.sin(theta)
+            if self._is_interior_ir_hit(bx, by) and r < interior_min:
+                interior_min = r
+        return interior_min, raw_min
+
+    def _on_tof_fl(self, msg: LaserScan) -> None:
+        self.tof_min_fl, _ = self._process_tof_scan(msg, 0.303, +0.158, 0.0, 4.00)
+
+    def _on_tof_fr(self, msg: LaserScan) -> None:
+        self.tof_min_fr, _ = self._process_tof_scan(msg, 0.303, -0.158, 0.0, 4.00)
+
+    def _on_tof_left(self, msg: LaserScan) -> None:
+        self.tof_min_left, self.tof_raw_left = self._process_tof_scan(msg, 0.000, +0.200, 0.5 * math.pi, 2.00)
+
+    def _on_tof_right(self, msg: LaserScan) -> None:
+        self.tof_min_right, self.tof_raw_right = self._process_tof_scan(msg, 0.000, -0.200, -0.5 * math.pi, 2.00)
+
+    def _on_tof_rear(self, msg: LaserScan) -> None:
+        self.tof_min_rear, self.tof_raw_rear = self._process_tof_scan(msg, -0.300, 0.000, math.pi, 2.00)
+
     def _on_crater_cr(self, msg: LaserScan) -> None:
         vals = [r for r in msg.ranges if 0.12 <= r <= 0.78]
         if vals:
@@ -309,241 +387,52 @@ class ThetaStarAdaptiveDwaNode(Node):
         else:
             self.crater_max_cr = 0.22
 
-    def _line_of_sight_cost(
-        self,
-        p0: Tuple[int, int],
-        p1: Tuple[int, int],
-        max_cost: int = 94,
-        grid_list: Optional[List[List[int]]] = None,
-    ) -> Tuple[bool, float]:
-        """Bresenham Line-of-Sight check returning (is_clear, mean_esdf_cost_factor)."""
-        if grid_list is None:
-            if self.grid_np is None:
-                return True, 1.0
-            grid = self.grid_np
-            h, w = grid.shape
-        else:
-            grid = grid_list
-            h = len(grid)
-            w = len(grid[0]) if h else 0
+    def _line_of_sight_cost(self, p0, p1, max_cost=94, grid_list=None):
+        grid = self.grid_np if grid_list is None else np.asarray(grid_list)
+        if grid is None:
+            return False, 1.0
+        blocked = grid.copy()
+        blocked[blocked >= max_cost] = 100
+        cost = line_cost(blocked, p0, p1)
+        return math.isfinite(cost), cost / max(1.0, math.dist(p0, p1))
 
-        x0, y0 = p0
-        x1, y1 = p1
-        dx = abs(x1 - x0)
-        dy = abs(y1 - y0)
-        sx = 1 if x0 < x1 else -1
-        sy = 1 if y0 < y1 else -1
-        err = dx - dy
-        cost_sum = 0
-        steps = 0
-
-        while True:
-            if not (0 <= x0 < w and 0 <= y0 < h):
-                return False, 1.0
-            c = int(grid[y0][x0]) if grid_list is not None else int(grid[y0, x0])
-            if c >= max_cost:
-                return False, 1.0
-            if c > 0:
-                cost_sum += c
-            steps += 1
-            if x0 == x1 and y0 == y1:
-                break
-            e2 = 2 * err
-            if e2 > -dy:
-                err -= dy
-                x0 += sx
-            if e2 < dx:
-                err += dx
-                y0 += sy
-        mean_c = cost_sum / max(1, steps)
-        return True, 1.0 + 0.0035 * mean_c
-
-    def _nearest_free_cell(
-        self, gx: int, gy: int, grid_list: Optional[List[List[int]]] = None
-    ) -> Tuple[int, int]:
-        if self.grid_np is None:
-            return (gx, gy)
-        grid = grid_list if grid_list is not None else self.grid_np
-        val0 = int(grid[gy][gx]) if grid_list is not None else int(grid[gy, gx])
-        if val0 < 92:
-            return (gx, gy)
-        h, w = self.grid_np.shape
-        for rad in range(1, 20):
-            for dy in range(-rad, rad + 1):
-                for dx in range(-rad, rad + 1):
-                    nx_i, ny_i = gx + dx, gy + dy
-                    if 0 <= nx_i < w and 0 <= ny_i < h:
-                        v = int(grid[ny_i][nx_i]) if grid_list is not None else int(grid[ny_i, nx_i])
-                        if v < 92:
-                            return (nx_i, ny_i)
-        return (gx, gy)
-
-    def _shortcut_path(
-        self,
-        pts: List[Tuple[float, float]],
-        grid_list: List[List[int]],
-        res: float,
-        h: int,
-        w: int,
-    ) -> List[Tuple[float, float]]:
-        """Greedy line-of-sight string pulling to remove redundant Theta* bends."""
-        if len(pts) <= 2:
-            return pts
-        cells = [
-            (max(0, min(w - 1, int(px / res))), max(0, min(h - 1, int(py / res))))
-            for px, py in pts
-        ]
-        out = [pts[0]]
-        i = 0
-        n = len(pts)
-        while i < n - 1:
-            chosen = i + 1
-            for j in range(n - 1, i + 1, -1):
-                ok, ray_factor = self._line_of_sight_cost(
-                    cells[i], cells[j], max_cost=92, grid_list=grid_list
-                )
-                if ok and ray_factor <= 1.22:
-                    chosen = j
-                    break
-            out.append(pts[chosen])
-            i = chosen
-        return out
-
-    def _lazy_theta_star(self, start_xy: Tuple[float, float], goal_xy: Tuple[float, float]) -> List[Tuple[float, float]]:
-        """Lazy Theta* any-angle planner (fast list indexing + taut string-pulled shortest paths)."""
-        if self.costmap is None or self.grid_np is None:
+    def _lazy_theta_star(self, start_xy, goal_xy):
+        # Keep the public callback name for route-memory compatibility.
+        if self.grid_np is None or self.costmap is None:
             return []
-
+        now_s = self.get_clock().now().nanoseconds * 1e-9
+        self._avoid_regions = [r for r in self._avoid_regions if r[2] > now_s]
+        planning_grid = self.grid_np.copy()
+        if self._avoid_regions:
+            yy, xx = np.indices(planning_grid.shape)
+            res = self.costmap.info.resolution
+            for x, y, _ in self._avoid_regions:
+                area = ((xx + .5) * res - x)**2 + ((yy + .5) * res - y)**2 < .45**2
+                area &= (planning_grid >= 0) & (planning_grid < 95)
+                planning_grid[area] = np.maximum(planning_grid[area], 88)
+        route = plan_route(planning_grid, self.costmap.info.resolution, start_xy, goal_xy)
+        if route:
+            return route
         res = self.costmap.info.resolution
-        h, w = self.grid_np.shape
-        grid = self.grid_np.tolist()
-        sx = max(0, min(w - 1, int(start_xy[0] / res)))
-        sy = max(0, min(h - 1, int(start_xy[1] / res)))
-        gx = max(0, min(w - 1, int(goal_xy[0] / res)))
-        gy = max(0, min(h - 1, int(goal_xy[1] / res)))
-        gx, gy = self._nearest_free_cell(gx, gy, grid_list=grid)
-
-        # If rover clipped an inflated cell (>=95), escape cleanly to nearest free cell first
-        start_raw = (sx, sy)
-        escape_prefix: List[Tuple[float, float]] = []
-        if grid[sy][sx] >= 95:
-            sx, sy = self._nearest_free_cell(sx, sy, grid_list=grid)
-            escape_prefix = [((sx + 0.5) * res, (sy + 0.5) * res)]
-
-        start = (sx, sy)
-        # Fast-path: direct unobstructed line of sight from start to goal
-        direct_ok, direct_factor = self._line_of_sight_cost(start, (gx, gy), max_cost=92, grid_list=grid)
-        if direct_ok and direct_factor <= 1.18:
-            goal_pt = ((gx + 0.5) * res, (gy + 0.5) * res)
-            if start != start_raw:
-                return escape_prefix + [goal_pt]
-            return [((sx + 0.5) * res, (sy + 0.5) * res), goal_pt]
-
-        best_node = start
-        best_h = math.hypot(gx - sx, gy - sy)
-        open_heap = [(1.05 * best_h, 0.0, start)]
-        parent: Dict[Tuple[int, int], Tuple[int, int]] = {start: start}
-        g_score: Dict[Tuple[int, int], float] = {start: 0.0}
-        closed = set()
-        neighbors = [
-            (-1, 0, 1.0), (1, 0, 1.0), (0, -1, 1.0), (0, 1, 1.0),
-            (-1, -1, 1.414), (-1, 1, 1.414), (1, -1, 1.414), (1, 1, 1.414),
-        ]
-
-        iters = 0
-        while open_heap and iters < 6000:
-            iters += 1
-            _, cur_g, cur = heapq.heappop(open_heap)
-            if cur in closed:
-                continue
-
-            # Lazy Theta* SetVertex: verify LOS to parent(cur) only on pop
-            p_cur = parent[cur]
-            if p_cur != cur:
-                los_ok, ray_factor = self._line_of_sight_cost(p_cur, cur, max_cost=94, grid_list=grid)
-                if not los_ok:
-                    best_g = 1e9
-                    best_p = cur
-                    c_cur = max(0, grid[cur[1]][cur[0]])
-                    for dx, dy, step_c in neighbors:
-                        nb = (cur[0] + dx, cur[1] + dy)
-                        if nb in closed:
-                            if dx != 0 and dy != 0 and (
-                                grid[cur[1]][nb[0]] >= 95
-                                or grid[nb[1]][cur[0]] >= 95
-                            ):
-                                continue
-                            cand_g = g_score[nb] + step_c * (1.0 + 0.005 * c_cur)
-                            if cand_g < best_g:
-                                best_g = cand_g
-                                best_p = nb
-                    if best_p == cur:
-                        continue
-                    parent[cur] = best_p
-                    g_score[cur] = best_g
-                    p_cur = best_p
-                else:
-                    g_score[cur] = g_score[p_cur] + math.hypot(cur[0] - p_cur[0], cur[1] - p_cur[1]) * ray_factor
-
-            closed.add(cur)
-            h_cur = math.hypot(cur[0] - gx, cur[1] - gy)
-            if h_cur < best_h:
-                best_h = h_cur
-                best_node = cur
-
-            if h_cur <= 2.0:
-                pts = [((gx + 0.5) * res, (gy + 0.5) * res)]
-                node = cur
-                while node != parent[node]:
-                    pts.append(((node[0] + 0.5) * res, (node[1] + 0.5) * res))
-                    node = parent[node]
-                pts.append(((start[0] + 0.5) * res, (start[1] + 0.5) * res))
-                pts.reverse()
-                pts = self._shortcut_path(pts, grid, res, h, w)
-                return escape_prefix + pts if start != start_raw else pts
-
-            p_node = parent[cur]
-            row_cur = grid[cur[1]]
-            for dx, dy, step_c in neighbors:
-                nx_i, ny_i = cur[0] + dx, cur[1] + dy
-                if not (0 <= nx_i < w and 0 <= ny_i < h):
-                    continue
-                nxt = (nx_i, ny_i)
-                if nxt in closed:
-                    continue
-                cell_cost = grid[ny_i][nx_i]
-                if cell_cost >= 95:
-                    continue
-                if dx != 0 and dy != 0 and (
-                    row_cur[nx_i] >= 95
-                    or grid[ny_i][cur[0]] >= 95
-                ):
-                    continue
-
-                # Optimistic Path-2: inherit parent of cur (verified lazily if popped)
-                if p_node != cur and cell_cost < 88:
-                    cand_g = g_score[p_node] + math.hypot(nx_i - p_node[0], ny_i - p_node[1]) * (1.0 + 0.0035 * max(0, cell_cost))
-                    cand_parent = p_node
-                else:
-                    cand_g = g_score[cur] + step_c * (1.0 + 0.005 * max(0, cell_cost))
-                    cand_parent = cur
-
-                if cand_g < g_score.get(nxt, 1e9):
-                    g_score[nxt] = cand_g
-                    parent[nxt] = cand_parent
-                    f = cand_g + 1.05 * math.hypot(gx - nx_i, gy - ny_i)
-                    heapq.heappush(open_heap, (f, cand_g, nxt))
-
-        pts = []
-        node = best_node
-        while node != parent[node]:
-            pts.append(((node[0] + 0.5) * res, (node[1] + 0.5) * res))
-            node = parent[node]
-        pts.reverse()
-        if pts:
-            pts = self._shortcut_path(pts, grid, res, h, w)
-            return escape_prefix + pts
-        return [start_xy]
+        h, w = planning_grid.shape
+        sx_i, sy_i = math.floor(start_xy[0] / res), math.floor(start_xy[1] / res)
+        if 0 <= sx_i < w and 0 <= sy_i < h and planning_grid[sy_i, sx_i] >= 95:
+            best_pt = None
+            best_d2 = 1e9
+            for rad in range(1, 13):
+                for dy in range(-rad, rad + 1):
+                    for dx in range(-rad, rad + 1):
+                        nx_i, ny_i = sx_i + dx, sy_i + dy
+                        if 0 <= nx_i < w and 0 <= ny_i < h and 0 <= planning_grid[ny_i, nx_i] < 95:
+                            d2 = dx * dx + dy * dy
+                            if d2 < best_d2:
+                                best_d2 = d2
+                                best_pt = ((nx_i + 0.5) * res, (ny_i + 0.5) * res)
+                if best_pt is not None:
+                    route = plan_route(planning_grid, res, best_pt, goal_xy)
+                    if route:
+                        return [start_xy] + route
+        return []
 
     def _compute_torque_telemetry(self, cmd_vx: float, cmd_wz: float) -> dict:
         slope_boost = min(2.0, abs(math.sin(self.rover_pitch)) * 12.0)
@@ -561,10 +450,10 @@ class ThetaStarAdaptiveDwaNode(Node):
             drive_nm = min(9.81, 6.40 + slope_boost)
             conveyor_nm = 9.20
             mode_label = "HIGH_TORQUE_CONVEYOR_DIG"
-        elif self.torque_profile == "BERM_ALIGN":
+        elif self.torque_profile in ("BERM_ALIGN", "PRE_ENTRY_ALIGN", "BERM_REVERSE_ALIGN"):
             drive_nm = min(9.81, 3.20 + turn_torque)
             conveyor_nm = 0.0
-            mode_label = "OVAL_BERM_CENTER_ALIGN"
+            mode_label = "PRE_ENTRY_DUMP_ALIGN" if self.torque_profile == "PRE_ENTRY_ALIGN" else "OVAL_BERM_CENTER_ALIGN"
         elif self.torque_profile == "DUMP_HOLD":
             drive_nm = 0.50
             conveyor_nm = 9.81
@@ -596,20 +485,22 @@ class ThetaStarAdaptiveDwaNode(Node):
         ix_c = np.clip(ix, 0, w - 1)
         iy_c = np.clip(iy, 0, h - 1)
         costs = self.grid_np[iy_c, ix_c].astype(np.int32)
-        return np.where(oob, 100, costs)
+        return np.where(oob | (costs < 0), 100, costs)
 
     def _point_cost(self, x: float, y: float) -> int:
         if self.grid_np is None or self.costmap is None:
             return 0
         res = self.costmap.info.resolution
         h, w = self.grid_np.shape
-        ix, iy = int(x / res), int(y / res)
+        ix, iy = math.floor(x / res), math.floor(y / res)
         if not (0 <= ix < w and 0 <= iy < h):
             return 100
-        return int(self.grid_np[iy, ix])
+        return max(0, int(self.grid_np[iy, ix])) if self.grid_np[iy, ix] >= 0 else 100
 
     def _rear_clear(self, rx: float, ry: float, ryaw: float, thresh: int = 95) -> bool:
-        """Verify rear hopper overhang (-0.485 m) can reverse safely without wall/rock strike."""
+        """Verify rear hopper overhang (-0.485 m) can reverse safely via costmap and rear ToF."""
+        if getattr(self, "tof_raw_rear", 2.0) < 0.42 or getattr(self, "tof_min_rear", 2.0) < 0.42:
+            return False
         cy, sy = math.cos(ryaw), math.sin(ryaw)
         return (
             self._point_cost(rx - 0.16 * cy, ry - 0.16 * sy) < thresh
@@ -628,12 +519,52 @@ class ThetaStarAdaptiveDwaNode(Node):
                 return False
         return True
 
+    def _motion_safe(self, v, w, duration=.55):
+        if self.grid_np is None:
+            return False
+        x, y, yaw = self.rover_world
+        cy0, sy0 = math.cos(yaw), math.sin(yaw)
+        start_max = max(self._point_cost(x + off * cy0, y + off * sy0) for off in (-.16, 0.0, .15))
+        escaping_fringe = start_max >= 95
+        if escaping_fringe:
+            if v > 0.02 and min(getattr(self, "tof_min_fl", 4.0), getattr(self, "tof_min_fr", 4.0), self.sharp_min_fl, self.sharp_min_fr) < 0.22:
+                return False
+            if v < -0.02 and min(getattr(self, "tof_raw_rear", 2.0), getattr(self, "tof_min_rear", 2.0)) < 0.30:
+                return False
+        # Conservative loaded deceleration; sample travel at <= half a map cell.
+        decel = .65
+        dt = min(.04, self.costmap.info.resolution / (2 * max(.05, abs(v) + .5 * abs(w))))
+        brake_time = max(abs(v) / decel, abs(w) / 2.0)
+        elapsed = 0.0
+        res = self.costmap.info.resolution
+        gh, gw = self.grid_np.shape
+        while elapsed <= duration + brake_time:
+            scale = 1.0 if elapsed <= duration else max(0.0, 1 - (elapsed - duration) / max(.001, brake_time))
+            in_escape_win = escaping_fringe and (elapsed < 0.45 or abs(v) < 0.02)
+            for off in (-.16, 0.0, .15):
+                px_o, py_o = x + off * math.cos(yaw), y + off * math.sin(yaw)
+                ix, iy = math.floor(px_o / res), math.floor(py_o / res)
+                raw_c = int(self.grid_np[iy, ix]) if (0 <= ix < gw and 0 <= iy < gh) else -1
+                if raw_c < 0:
+                    return False
+                if not in_escape_win and raw_c >= 95:
+                    return False
+            yaw += w * scale * dt
+            x += v * scale * math.cos(yaw) * dt
+            y += v * scale * math.sin(yaw) * dt
+            elapsed += dt
+        return True
+
     def _ramp_cmd(self, target_v: float, target_w: float) -> Tuple[float, float]:
         dv_max = self.max_lin_accel * self.dt_ctrl
         dw_max = self.max_ang_accel * self.dt_ctrl
         prev_v, prev_w = self._last_cmd
         v = prev_v + max(-dv_max, min(dv_max, target_v - prev_v))
         w = prev_w + max(-dw_max, min(dw_max, target_w - prev_w))
+        if not self._motion_safe(v, w):
+            self._last_cmd = (0.0, 0.0)
+            self._escape_until_ns = 0
+            return 0.0, 0.0
         self._last_cmd = (v, w)
         return v, w
 
@@ -656,24 +587,34 @@ class ThetaStarAdaptiveDwaNode(Node):
             cmd.linear.x, cmd.angular.z = v, w
             return cmd
 
-        # 1. Pitch-compensated Sharp IR close obstacle & crater guard (latched 0.55 s)
+        tof_fl = getattr(self, "tof_min_fl", 4.0)
+        tof_fr = getattr(self, "tof_min_fr", 4.0)
+        tof_l = getattr(self, "tof_min_left", 2.0)
+        tof_r = getattr(self, "tof_min_right", 2.0)
+        front_tof_min = min(tof_fl, tof_fr)
+
+        # 1. Pitch-compensated Sharp IR + ToF close obstacle & crater guard (latched 0.48 s)
         # During active shallow-skim excavation, ignore benign loose sand cresting 24-38 cm ahead of chute
         if now_ns > self._escape_cooldown_ns:
             eff_crater_pitch = max(0.20, 0.55 + self.rover_pitch)
             r_flat = 0.115 / math.sin(eff_crater_pitch)
-            front_cutoff = 0.24 if self.torque_profile == "DIG_HIGH_TORQUE" else 0.38
-            front_danger = min(self.sharp_min_fl, self.sharp_min_fr) < front_cutoff
+            front_cutoff = 0.24 if self.torque_profile == "DIG_HIGH_TORQUE" else 0.34
+            front_ir_danger = min(self.sharp_min_fl, self.sharp_min_fr) < front_cutoff
+            front_tof_danger = front_tof_min < front_cutoff
+            front_danger = front_ir_danger or front_tof_danger
             crater_danger = max(self.crater_max_cl, self.crater_max_cr) > (r_flat + 0.095)
             if front_danger or crater_danger:
-                # Only reverse if rear hopper space isn't blocked
-                rev_v = -0.18 if self._rear_clear(rx, ry, ryaw) else 0.0
+                # Only reverse if rear hopper space & rear ToF aren't blocked
+                rev_v = -0.16 if self._rear_clear(rx, ry, ryaw) else 0.0
                 if front_danger:
-                    turn_w = 1.35 if self.sharp_min_fl >= self.sharp_min_fr else -1.35
+                    left_clr = min(self.sharp_min_fl, tof_fl) + 0.45 * tof_l
+                    right_clr = min(self.sharp_min_fr, tof_fr) + 0.45 * tof_r
+                    turn_w = 1.25 if left_clr >= right_clr else -1.25
                 else:
-                    turn_w = -1.35 if self.crater_max_cl > self.crater_max_cr else 1.35
+                    turn_w = -1.25 if self.crater_max_cl > self.crater_max_cr else 1.25
                 self._escape_vw = (rev_v, turn_w)
-                self._escape_until_ns = now_ns + int(0.55e9)
-                self._escape_cooldown_ns = now_ns + int(1.35e9)
+                self._escape_until_ns = now_ns + int(0.48e9)
+                self._escape_cooldown_ns = now_ns + int(1.25e9)
                 v, w = self._ramp_cmd(rev_v, turn_w)
                 cmd.linear.x, cmd.angular.z = v, w
                 return cmd
@@ -694,7 +635,7 @@ class ThetaStarAdaptiveDwaNode(Node):
                 return cmd
             # Otherwise fall through to DWA to inch clear instead of swinging rear hopper into obstacle
 
-        # 3. Proximity speed throttling
+        # 3. Smooth proximity speed throttling (costmap + front/side ToF)
         max_cost_ahead = 0
         for d_chk in (0.45, 0.70, 0.95, 1.15):
             cx = rx + d_chk * math.cos(ryaw)
@@ -706,20 +647,30 @@ class ThetaStarAdaptiveDwaNode(Node):
             v_cap = min(v_cap, 0.28)
         elif max_cost_ahead >= 45:
             v_cap = min(v_cap, 0.48)
+        if front_tof_min < 1.30:
+            tof_cap = 0.22 + (eff_speed_limit - 0.22) * max(0.0, min(1.0, (front_tof_min - 0.35) / 0.95))
+            v_cap = min(v_cap, tof_cap)
+        if min(tof_l, tof_r) < 0.45:
+            v_cap = min(v_cap, 0.34)
 
         # 4. Vectorized 3-Circle Footprint Dynamic-Window DWA Rollout (1.20 s horizon = 6 x 0.20 s)
         # Footprint circles: (-0.16, 0.0, +0.15) with 0.34 m inflation cover [-0.50, +0.49] m (actual -0.485..+0.462 m)
-        prev_v, prev_w = self._last_cmd
-        dv_win = self.max_lin_accel * max(0.24, 3.0 * self.dt_ctrl)
-        dw_win = self.max_ang_accel * max(0.24, 3.0 * self.dt_ctrl)
-        v_lo = max(0.0, min(v_cap, prev_v - dv_win))
+        prev_v, prev_w = self.actual_vx, self.actual_wz
+        dv_win = self.max_lin_accel * self.dt_ctrl
+        dw_win = self.max_ang_accel * self.dt_ctrl
+        min_v_roll = 0.0
+        v_lo = max(min_v_roll, min(v_cap, prev_v - dv_win))
         v_hi = max(v_lo, min(v_cap, prev_v + dv_win))
         w_lo = max(-self.max_hw_omega, prev_w - dw_win)
         w_hi = min(self.max_hw_omega, prev_w + dw_win)
         if w_hi <= w_lo + 1e-3:
             w_lo, w_hi = -self.max_hw_omega, self.max_hw_omega
-        v_vals = np.array([v_hi]) if abs(v_hi - v_lo) < 0.03 else np.linspace(v_lo, v_hi, 5)
-        w_vals = np.linspace(w_lo, w_hi, 13)
+        v_core = np.array([v_hi]) if abs(v_hi - v_lo) < 0.03 else np.linspace(v_lo, v_hi, 5)
+        if v_lo > 0.04:
+            v_vals = np.unique(np.concatenate(([0.0, 0.5 * v_lo], v_core)))
+        else:
+            v_vals = v_core
+        w_vals = np.linspace(w_lo, w_hi, 11)
         vv, ww = np.meshgrid(v_vals, w_vals, indexing="ij")
         v_flat = vv.ravel()
         w_flat = ww.ravel()
@@ -730,13 +681,15 @@ class ThetaStarAdaptiveDwaNode(Node):
         pyaw = np.full(n_traj, ryaw, dtype=np.float64)
         blocked = np.zeros(n_traj, dtype=bool)
         clear_pen = np.zeros(n_traj, dtype=np.float64)
-        dt_sim = 0.20
+        dt_sim = 0.075
 
-        # If rover is already inside an inflated cell, relax collision cutoff slightly to escape
-        start_cost = self._point_cost(rx, ry)
-        hard_thresh = 99 if start_cost >= 95 else 95
+        # If rover is already inside an inflated cell, allow exiting within 0.45s into free space
+        cy0, sy0 = math.cos(ryaw), math.sin(ryaw)
+        start_cost = max(self._point_cost(rx + off * cy0, ry + off * sy0) for off in (-.16, 0.0, .15))
+        escaping_fringe = start_cost >= 95
+        hard_thresh = 101 if escaping_fringe else 95
 
-        for _ in range(6):
+        for step_i in range(16):
             pyaw += w_flat * dt_sim
             c_y = np.cos(pyaw)
             s_y = np.sin(pyaw)
@@ -749,15 +702,33 @@ class ThetaStarAdaptiveDwaNode(Node):
             c_rear = self._sample_grid_batch(px - 0.16 * c_y, py - 0.16 * s_y)
             c_step = np.maximum(c_mid, np.maximum(c_front, c_rear))
 
-            blocked |= (c_step >= hard_thresh)
+            step_limit = 101 if (escaping_fringe and step_i < 6) else 95
+            blocked |= (c_step >= step_limit)
             clear_pen += c_step * 0.0045 + np.maximum(0.0, c_step - 82.0) * 0.04
 
+        # Terminal braking tail: a trajectory is admissible only if it can stop.
+        bv, bw = v_flat.copy(), w_flat.copy()
+        dt_brake = 0.08
+        for _ in range(14):
+            bv = np.maximum(0.0, bv - .65 * dt_brake)
+            bw = np.sign(bw) * np.maximum(0.0, np.abs(bw) - 2.0 * dt_brake)
+            pyaw += bw * dt_brake
+            cy, sy = np.cos(pyaw), np.sin(pyaw)
+            px += bv * cy * dt_brake
+            py += bv * sy * dt_brake
+            for off in (-.16, 0.0, .15):
+                blocked |= self._sample_grid_batch(px + off * cy, py + off * sy) >= 95
         valid = ~blocked
         if not np.any(valid):
             self._dwa_blocked_flag = True
-            rev_v = -0.14 if self._rear_clear(rx, ry, ryaw) else 0.0
             turn_w = 1.25 if heading_err >= 0 else -1.25
-            v, w = self._ramp_cmd(rev_v, turn_w)
+            if self._pivot_clear(rx, ry, ryaw, turn_w, thresh=hard_thresh):
+                v, w = self._ramp_cmd(0.0, turn_w)
+            elif self._pivot_clear(rx, ry, ryaw, -turn_w, thresh=hard_thresh):
+                v, w = self._ramp_cmd(0.0, -turn_w)
+            else:
+                rev_v = -0.14 if self._rear_clear(rx, ry, ryaw) else 0.0
+                v, w = self._ramp_cmd(rev_v, turn_w)
             cmd.linear.x, cmd.angular.z = v, w
             return cmd
         self._dwa_blocked_flag = False
@@ -765,17 +736,118 @@ class ThetaStarAdaptiveDwaNode(Node):
         rem_dist = np.hypot(tx - px, ty - py)
         end_heading = np.abs(np.arctan2(np.sin(np.arctan2(ty - py, tx - px) - pyaw),
                                         np.cos(np.arctan2(ty - py, tx - px) - pyaw)))
+        # Side & front ToF clearance bias for smooth corridor centering without oscillation
+        tof_bias = np.zeros_like(w_flat)
+        if tof_l < 0.55:
+            tof_bias -= (0.55 - tof_l) * 1.4 * np.maximum(0.0, w_flat)
+        if tof_r < 0.55:
+            tof_bias -= (0.55 - tof_r) * 1.4 * np.maximum(0.0, -w_flat)
+        if front_tof_min < 1.50 and abs(tof_fl - tof_fr) > 0.15:
+            steer_dir = 1.0 if tof_fl > tof_fr else -1.0
+            tof_bias += 0.28 * steer_dir * w_flat
+
         scores = (
             -2.6 * rem_dist
             - 1.15 * end_heading
             + 1.25 * v_flat
             - clear_pen
-            - 0.08 * np.abs(w_flat - prev_w)
+            - 0.22 * np.abs(w_flat - prev_w)
+            + tof_bias
         )
         scores[~valid] = -1e9
         best_idx = int(np.argmax(scores))
+        cand_v = float(v_flat[best_idx])
+        cand_w = float(w_flat[best_idx])
 
-        v, w = self._ramp_cmd(float(v_flat[best_idx]), float(w_flat[best_idx]))
+        # If forward DWA picked v ~ 0 (e.g. blocked by an un-swept unknown sector or close rock),
+        # sweep at a torque-effective angular rate (>= 0.48 rad/s) so wheel friction doesn't stall sensors.
+        if cand_v < 0.05:
+            sweep_dir = 1.0 if heading_err >= 0.0 else -1.0
+            if abs(heading_err) < math.radians(10.0):
+                sweep_dir = 1.0 if tof_fl >= tof_fr else -1.0
+            turn_w = sweep_dir * max(0.55, min(1.10, abs(2.0 * heading_err)))
+            if self._pivot_clear(rx, ry, ryaw, turn_w, thresh=hard_thresh):
+                cand_v, cand_w = 0.0, turn_w
+            elif self._pivot_clear(rx, ry, ryaw, -turn_w, thresh=hard_thresh):
+                cand_v, cand_w = 0.0, -turn_w
+
+        v, w = self._ramp_cmd(cand_v, cand_w)
+        cmd.linear.x, cmd.angular.z = v, w
+        return cmd
+
+    def _pre_entry_align_cmd(self, target_xy: Tuple[float, float], target_yaw: float) -> Twist:
+        """Align rover pose and heading outside the Construction Zone before backing in to dump."""
+        cmd = Twist()
+        if self.grid_np is None:
+            return cmd
+        rx, ry, ryaw = self.rover_world
+        tx, ty = target_xy
+        dist = math.hypot(tx - rx, ty - ry)
+        if dist > 0.18:
+            return self._adaptive_dwa(target_xy, speed_override=min(self.speed_limit, 0.28))
+
+        yaw_err = normalize_angle(target_yaw - ryaw)
+        if abs(yaw_err) <= 0.045:
+            self._last_cmd = (0.0, 0.0)
+            return cmd
+
+        turn_w = max(-1.10, min(1.10, 2.2 * yaw_err))
+        if abs(turn_w) < 0.28:
+            turn_w = math.copysign(0.28, yaw_err)
+        start_thresh = 99 if self._point_cost(rx, ry) >= 95 else 95
+        if self._pivot_clear(rx, ry, ryaw, turn_w, thresh=start_thresh):
+            v, w = self._ramp_cmd(0.0, turn_w)
+        elif abs(yaw_err) > 2.2 and self._pivot_clear(rx, ry, ryaw, -turn_w, thresh=start_thresh):
+            v, w = self._ramp_cmd(0.0, -turn_w)
+        else:
+            v, w = 0.0, 0.0
+            self._last_cmd = (0.0, 0.0)
+        cmd.linear.x, cmd.angular.z = v, w
+        return cmd
+
+    def _reverse_dump_entry_cmd(self, target_xy: Tuple[float, float], target_yaw: float) -> Twist:
+        """Back straight into the Construction Zone using rear/side ToF + heading/cross-track lock."""
+        cmd = Twist()
+        if self.grid_np is None:
+            return cmd
+        rx, ry, ryaw = self.rover_world
+        tx, ty = target_xy
+        dx, dy = tx - rx, ty - ry
+        dist = math.hypot(dx, dy)
+        ct, st = math.cos(target_yaw), math.sin(target_yaw)
+        s_along = ct * dx + st * dy
+        e_lat = -st * dx + ct * dy
+        if dist <= 0.08 or (s_along >= -0.05 and abs(e_lat) <= 0.14):
+            self._last_cmd = (0.0, 0.0)
+            return cmd
+
+        start_thresh = 99 if self._point_cost(rx, ry) >= 95 else 95
+        if not self._rear_clear(rx, ry, ryaw, thresh=start_thresh):
+            self._last_cmd = (0.0, 0.0)
+            return cmd
+
+        # If target ended up slightly ahead of us, nudge forward slowly; otherwise reverse straight
+        if s_along > 0.08:
+            target_v = min(self.speed_limit, 0.16)
+            desired_yaw = normalize_angle(target_yaw + max(-0.35, min(0.35, 0.9 * e_lat)))
+        else:
+            v_mag = min(self.speed_limit, max(0.11, min(0.26, 0.48 * max(abs(s_along), dist))))
+            target_v = -v_mag
+            desired_yaw = normalize_angle(target_yaw - max(-0.35, min(0.35, 0.95 * e_lat)))
+
+        tof_l = getattr(self, "tof_min_left", 2.0)
+        tof_r = getattr(self, "tof_min_right", 2.0)
+        if min(tof_l, tof_r) < 0.35:
+            target_v = math.copysign(min(abs(target_v), 0.14), target_v)
+
+        yaw_err = normalize_angle(desired_yaw - ryaw)
+        target_w = max(-0.85, min(0.85, 2.0 * yaw_err))
+        if tof_l < 0.38:
+            target_w = min(target_w, -0.15 if target_v > 0 else 0.15)
+        elif tof_r < 0.38:
+            target_w = max(target_w, 0.15 if target_v > 0 else -0.15)
+
+        v, w = self._ramp_cmd(target_v, target_w)
         cmd.linear.x, cmd.angular.z = v, w
         return cmd
 
@@ -981,8 +1053,10 @@ class ThetaStarAdaptiveDwaNode(Node):
         now_s = now_ns * 1e-9
         odom_stale = self.last_odom_s is None or (now_s - self.last_odom_s) > 1.2
         costmap_stale = self.last_costmap_s is None or (now_s - self.last_costmap_s) > 1.5
+        health_stale = self.last_health_s is None or now_s - self.last_health_s > 1.5
         if (
-            self.estop_active
+            health_stale or not self.sensor_healthy
+            or self.estop_active
             or self.goal_world is None
             or self.speed_limit < 0.01
             or self.grid_np is None
@@ -1019,8 +1093,29 @@ class ThetaStarAdaptiveDwaNode(Node):
             self.torque_pub.publish(s)
             return
 
-        rx, ry, _ = self.rover_world
+        rx, ry, ryaw = self.rover_world
         gx, gy = self.goal_world
+
+        if self.torque_profile == "PRE_ENTRY_ALIGN":
+            tgt_yaw = self.goal_yaw if getattr(self, "goal_yaw", None) is not None else math.atan2(ry - gy, rx - gx)
+            cmd = self._pre_entry_align_cmd((gx, gy), tgt_yaw)
+            self.cmd_pub.publish(cmd)
+            tel = self._compute_torque_telemetry(cmd.linear.x, cmd.angular.z)
+            s = String()
+            s.data = json.dumps(tel)
+            self.torque_pub.publish(s)
+            return
+
+        if self.torque_profile == "BERM_REVERSE_ALIGN":
+            tgt_yaw = self.goal_yaw if getattr(self, "goal_yaw", None) is not None else ryaw
+            cmd = self._reverse_dump_entry_cmd((gx, gy), tgt_yaw)
+            self.cmd_pub.publish(cmd)
+            tel = self._compute_torque_telemetry(cmd.linear.x, cmd.angular.z)
+            s = String()
+            s.data = json.dumps(tel)
+            self.torque_pub.publish(s)
+            return
+
         stop_tol = 0.06 if self.torque_profile == "BERM_ALIGN" else 0.30
         if math.hypot(gx - rx, gy - ry) < stop_tol:
             self._last_cmd = (0.0, 0.0)
@@ -1093,6 +1188,17 @@ class ThetaStarAdaptiveDwaNode(Node):
                     )
 
         if use_global:
+            if math.dist((rx, ry), self._progress_xy) > .20:
+                self._progress_xy, self._progress_s = (rx, ry), now_s
+            if self._progress_s == 0.0:
+                self._progress_s = now_s
+            stalled = now_s - self._progress_s > 4.0
+            if stalled:
+                if len(self._cached_path) >= 2:
+                    avoid, _, _ = self._polyline_lookahead(self._cached_path, rx, ry, .75)
+                    self._avoid_regions.append((*avoid, now_s + 8.0))
+                self._cached_path = []
+                self._progress_s = now_s
             path_blocked = self._path_is_blocked(self._cached_path, rx, ry)
             goal_moved = (
                 self._cached_plan_goal is None
@@ -1101,7 +1207,7 @@ class ThetaStarAdaptiveDwaNode(Node):
             cte_prev = 0.0
             if self._cached_path:
                 _, _, cte_prev = self._polyline_lookahead(self._cached_path, rx, ry, 0.8)
-            if self._plan_tick % 20 == 0 or len(self._cached_path) < 2 or path_blocked or goal_moved or cte_prev > 0.65:
+            if self._plan_tick % 25 == 0 or len(self._cached_path) < 2 or path_blocked or goal_moved or cte_prev > 0.65:
                 t0_plan = time.perf_counter()
                 self._cached_path = self._lazy_theta_star((rx, ry), (gx, gy))
                 self._cached_plan_goal = (gx, gy)
@@ -1130,21 +1236,6 @@ class ThetaStarAdaptiveDwaNode(Node):
                     wp_idx=wp_idx,
                     rec_speed=self.speed_limit,
                 )
-
-        if self.approved_gap is not None and self.torque_profile != "DIG_HIGH_TORQUE" and use_global:
-            gap_x, gap_y, conf = self.approved_gap
-            res = self.costmap.info.resolution
-            h, w = self.grid_np.shape
-            r_cell = (max(0, min(w - 1, int(rx / res))), max(0, min(h - 1, int(ry / res))))
-            g_cell = (max(0, min(w - 1, int(gap_x / res))), max(0, min(h - 1, int(gap_y / res))))
-            d_gap = math.hypot(gap_x - rx, gap_y - ry)
-            if conf > 90.0 and 0.85 < d_gap < 2.6:
-                los_ok, _ = self._line_of_sight_cost(r_cell, g_cell, max_cost=88)
-                if los_ok:
-                    to_goal = math.atan2(gy - ry, gx - rx)
-                    to_gap = math.atan2(gap_y - ry, gap_x - rx)
-                    if abs(normalize_angle(to_goal - to_gap)) < math.radians(16.0):
-                        target = (0.75 * target[0] + 0.25 * gap_x, 0.75 * target[1] + 0.25 * gap_y)
 
         cmd = self._adaptive_dwa(target, speed_override=speed_override)
         self.cmd_pub.publish(cmd)

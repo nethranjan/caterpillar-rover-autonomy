@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Algorithm 2: Slip-Immune Visual-Inertial + Wheel Odometry EKF & ArUco Relocalizer
+Algorithm 2: Slip-Aware Visual-Inertial + Wheel Odometry EKF & ArUco Relocalizer
 File: state_estimator.py
 
 Algorithm:
@@ -27,6 +27,7 @@ import cv2
 import numpy as np
 import rclpy
 import yaml
+from navigation_core import PlanarEKF
 from cv_bridge import CvBridge
 from geometry_msgs.msg import TransformStamped
 from nav_msgs.msg import Odometry
@@ -36,7 +37,7 @@ try:
     from rclpy._rclpy_pybind11 import RCLError
 except ImportError:
     RCLError = RuntimeError
-from sensor_msgs.msg import CameraInfo, Image, Imu
+from sensor_msgs.msg import CameraInfo, Image, Imu, LaserScan
 from std_msgs.msg import Bool, Float32, String
 from tf2_ros import TransformBroadcaster
 
@@ -89,6 +90,10 @@ class StateEstimatorNode(Node):
         self.x = float(self.get_parameter("initial_world_x").value)
         self.y = float(self.get_parameter("initial_world_y").value)
         self.yaw = float(self.get_parameter("initial_world_yaw").value)
+        self.filter = PlanarEKF(self.x, self.y, self.yaw)
+        self.vo_K = None
+        self.prev_vo_pose = None
+        self.prev_vo_cov = None
         self.roll = 0.0
         self.pitch = 0.0
 
@@ -141,6 +146,7 @@ class StateEstimatorNode(Node):
         self.cy = 360.0
         self.is_calibrated = False
         self.dist_coeffs: Optional[np.ndarray] = None
+        self.rect_R1 = np.eye(3)
         self._load_calibration_yaml()
         self.img_buf: deque = deque(maxlen=6)
         self.depth_buf: deque = deque(maxlen=6)
@@ -151,6 +157,9 @@ class StateEstimatorNode(Node):
         self.last_odom_rx_t: Optional[float] = None
         self.last_imu_rx_t: Optional[float] = None
         self.last_stereo_rx_t: Optional[float] = None
+        self.last_tof_rx_t: Optional[float] = None
+        self.camera_cal_failed: bool = False
+        self.camera_degraded: bool = False
         self.vo_updates = 0
         self._health_tick = 0
 
@@ -170,7 +179,12 @@ class StateEstimatorNode(Node):
         self.create_subscription(Imu, "imu", self._on_imu, 50)
         self.create_subscription(CameraInfo, "ov9281_left/camera_info", self._on_info, 10)
         self.create_subscription(Image, "ov9281_left/image_raw", self._on_left_img, 5)
+        self.create_subscription(Image, "stereo/left_rect", self._on_rect_img, 5)
+        self.create_subscription(CameraInfo, "stereo/left_rect/camera_info", self._on_rect_info, 5)
         self.create_subscription(Image, "stereo/depth_image", self._on_depth_img, 5)
+        self.create_subscription(String, "stereo/status", self._on_stereo_status, 5)
+        for tof_topic in ("tof/front_left", "tof/front_right", "tof/left", "tof/right", "tof/rear"):
+            self.create_subscription(LaserScan, tof_topic, self._on_tof_heartbeat, 5)
 
         self.create_timer(0.04, self._publish_state)  # 25 Hz TF + filtered odom
         mode = "GROUND_TRUTH_BYPASS" if self.use_gt else "REAL_WORLD_EKF_VO_IMU_ARUCO"
@@ -195,6 +209,7 @@ class StateEstimatorNode(Node):
             self.cx = float(K1[0, 2])
             self.cy = float(K1[1, 2])
             self.dist_coeffs = D1
+            self.rect_R1 = np.array(cfg["R1"]["data"], dtype=float).reshape(3, 3)
             self.is_calibrated = True
             self.get_logger().info(
                 f"StateEstimator loaded calibrated K1/D1 from YAML (fx={self.fx:.1f}, cx={self.cx:.1f})"
@@ -223,13 +238,15 @@ class StateEstimatorNode(Node):
         q = msg.pose.pose.orientation
         yaw, pitch, roll = yaw_pitch_roll_from_quat(q.x, q.y, q.z, q.w)
         self.x, self.y, self.yaw = float(p.x), float(p.y), yaw
+        self.filter.state[:] = [self.x, self.y, self.yaw]
+        self.last_odom_rx_t = self._stamp_sec(msg.header.stamp)
         self.pitch, self.roll = pitch, roll
         self.vx = float(msg.twist.twist.linear.x)
         self.wz = float(msg.twist.twist.angular.z)
 
     def _on_imu(self, msg: Imu) -> None:
         t = self._stamp_sec(msg.header.stamp)
-        self.last_imu_rx_t = t if t > 0.0 else self._now_sec()
+        self.last_imu_rx_t = t
         q = msg.orientation
         q_norm_sq = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w
         dt_imu = (t - self.prev_imu_t) if self.prev_imu_t is not None else 0.0
@@ -282,15 +299,17 @@ class StateEstimatorNode(Node):
             dt = t - self.prev_imu_t
             if dt >= 0.15 and q_yaw_cur is not None and self.prev_imu_qyaw is not None and dt < 2.0:
                 # Over ROS/Gazebo scheduling gaps, use IMU onboard orientation delta to prevent turn loss
-                self.yaw = normalize_angle(self.yaw + normalize_angle(q_yaw_cur - self.prev_imu_qyaw))
+                self.filter.predict(yaw_delta=normalize_angle(q_yaw_cur - self.prev_imu_qyaw), dt=dt)
+                self.x, self.y, self.yaw = self.filter.state
             elif 0.0 < dt < 1.50:
-                self.yaw = normalize_angle(self.yaw + wz_corr * dt)
+                self.filter.predict(yaw_delta=wz_corr * dt, dt=dt)
+                self.x, self.y, self.yaw = self.filter.state
         self.prev_imu_qyaw = q_yaw_cur
         self.prev_imu_t = t
 
     def _on_wheel_odom(self, msg: Odometry) -> None:
         t = self._stamp_sec(msg.header.stamp)
-        self.last_odom_rx_t = t if t > 0.0 else self._now_sec()
+        self.last_odom_rx_t = t
         p = msg.pose.pose.position
         q = msg.pose.pose.orientation
         oyaw, _, _ = yaw_pitch_roll_from_quat(q.x, q.y, q.z, q.w)
@@ -320,40 +339,66 @@ class StateEstimatorNode(Node):
                 self.slip_ratio = 0.85 * self.slip_ratio + 0.15 * ang_slip
 
                 # Propagate in world frame using IMU-fused heading (immune to wheel yaw drift!)
-                self.x += slip_weight * ds_wheel * math.cos(self.yaw)
-                self.y += slip_weight * ds_wheel * math.sin(self.yaw)
+                self.filter.predict(distance=ds_wheel, slip=self.slip_ratio, dt=dt)
+                self.x, self.y, self.yaw = self.filter.state
                 self.vx = v_enc * slip_weight
 
         self.prev_odom = (t, ox, oy, oyaw)
 
-    def _on_left_img(self, msg: Image) -> None:
+    def _on_rect_info(self, msg):
+        self.vo_K = np.array(msg.k, dtype=float).reshape(3, 3)
+
+    def _on_rect_img(self, msg):
         if self.use_gt:
             return
-        t = self._stamp_sec(msg.header.stamp)
-        self.last_stereo_rx_t = t if t > 0.0 else self._now_sec()
-        gray = self.bridge.imgmsg_to_cv2(msg, desired_encoding="mono8")
-        self.img_buf.append((t, gray))
-        if self.enable_aruco and (t - self.last_aruco_t) > 0.25:
-            self.last_aruco_t = t
-            self._try_aruco_relocalize(gray)
-        if self.enable_vo:
-            self._try_stereo_vo()
+        self.img_buf.append((self._stamp_sec(msg.header.stamp),
+                             self.bridge.imgmsg_to_cv2(msg, desired_encoding="mono8")))
+        self._try_stereo_vo()
 
-    def _on_depth_img(self, msg: Image) -> None:
-        if self.use_gt or not self.enable_vo:
+    def _on_stereo_status(self, msg: String) -> None:
+        try:
+            d = json.loads(msg.data)
+            self.camera_cal_failed = bool(d.get("calibration_failed", False))
+            self.camera_degraded = bool(d.get("camera_degraded", False))
+        except Exception:
+            pass
+
+    def _on_tof_heartbeat(self, msg: LaserScan) -> None:
+        if msg.ranges:
+            t = self._stamp_sec(msg.header.stamp)
+            self.last_tof_rx_t = t if t > 0.0 else self._now_sec()
+
+    def _on_left_img(self, msg: Image) -> None:
+        # ArUco uses raw K/D; VO exclusively uses matching rectified image/depth.
+        if self.use_gt or not self.enable_aruco or self.camera_cal_failed:
+            return
+        # Starting Zone ArUco markers are strictly at x <= 2.0m; skip detection outside Starting/Construction zone.
+        if self.x > 2.8:
             return
         t = self._stamp_sec(msg.header.stamp)
-        self.last_stereo_rx_t = t if t > 0.0 else self._now_sec()
+        period = 0.60 if self.aruco_locked else 0.35
+        if (t - self.last_aruco_t) > period:
+            self.last_aruco_t = t
+            gray = self.bridge.imgmsg_to_cv2(msg, desired_encoding="mono8")
+            self._try_aruco_relocalize(gray)
+
+    def _on_depth_img(self, msg: Image) -> None:
+        t = self._stamp_sec(msg.header.stamp)
         depth_mm = self.bridge.imgmsg_to_cv2(msg, desired_encoding="16UC1")
+        if np.count_nonzero(depth_mm) < 100:
+            return
+        self.last_stereo_rx_t = t
+        if self.use_gt or not self.enable_vo:
+            return
         self.depth_buf.append((t, depth_mm))
         self._try_stereo_vo()
 
     def _try_stereo_vo(self) -> None:
-        if not self.img_buf or not self.depth_buf:
+        if not self.img_buf or not self.depth_buf or self.vo_K is None:
             return
         t_d, depth_mm = self.depth_buf[-1]
         best_img = min(self.img_buf, key=lambda item: abs(item[0] - t_d))
-        if abs(best_img[0] - t_d) > 0.045:
+        if abs(best_img[0] - t_d) > 1e-6:
             return
 
         dh, dw = depth_mm.shape[:2]
@@ -362,13 +407,19 @@ class StateEstimatorNode(Node):
 
         if self.prev_vo_gray is None or self.prev_vo_depth is None or self.prev_vo_t is None:
             self.prev_vo_t = t_d
+            self.prev_vo_pose = self.filter.state.copy()
+            self.prev_vo_cov = self.filter.P.copy()
             self.prev_vo_gray = gray_s
             self.prev_vo_depth = depth_mm
             return
 
         dt = t_d - self.prev_vo_t
+        if dt <= 0.0:
+            return
         if dt < 0.05 or dt > 0.45:
             self.prev_vo_t = t_d
+            self.prev_vo_pose = self.filter.state.copy()
+            self.prev_vo_cov = self.filter.P.copy()
             self.prev_vo_gray = gray_s
             self.prev_vo_depth = depth_mm
             return
@@ -376,16 +427,20 @@ class StateEstimatorNode(Node):
         # Only run VO when moving meaningfully to save i5 CPU & avoid static noise drift
         if abs(self.vx) < 0.025 and abs(self.wz) < 0.05:
             self.prev_vo_t = t_d
+            self.prev_vo_pose = self.filter.state.copy()
+            self.prev_vo_cov = self.filter.P.copy()
             self.prev_vo_gray = gray_s
             self.prev_vo_depth = depth_mm
             return
 
         valid_mask = ((self.prev_vo_depth > 400) & (self.prev_vo_depth < 3800)).astype(np.uint8) * 255
         pts0 = cv2.goodFeaturesToTrack(
-            self.prev_vo_gray, maxCorners=100, qualityLevel=0.02, minDistance=14, mask=valid_mask
+            self.prev_vo_gray, maxCorners=60, qualityLevel=0.02, minDistance=14, mask=valid_mask
         )
         if pts0 is None or len(pts0) < 16:
             self.prev_vo_t = t_d
+            self.prev_vo_pose = self.filter.state.copy()
+            self.prev_vo_cov = self.filter.P.copy()
             self.prev_vo_gray = gray_s
             self.prev_vo_depth = depth_mm
             return
@@ -396,6 +451,8 @@ class StateEstimatorNode(Node):
         good = (status.reshape(-1) == 1) & (err.reshape(-1) < 12.0)
         if int(np.count_nonzero(good)) < 14:
             self.prev_vo_t = t_d
+            self.prev_vo_pose = self.filter.state.copy()
+            self.prev_vo_cov = self.filter.P.copy()
             self.prev_vo_gray = gray_s
             self.prev_vo_depth = depth_mm
             return
@@ -405,7 +462,7 @@ class StateEstimatorNode(Node):
 
         sx = float(dw) / float(iw)
         sy = float(dh) / float(ih)
-        fx, fy, cx, cy = self.fx * sx, self.fy * sy, self.cx * sx, self.cy * sy
+        fx, fy, cx, cy = self.vo_K[0, 0], self.vo_K[1, 1], self.vo_K[0, 2], self.vo_K[1, 2]
         K_s = np.array([[fx, 0.0, cx], [0.0, fy, cy], [0.0, 0.0, 1.0]], dtype=np.float64)
 
         us = np.clip(np.round(p0[:, 0]).astype(int), 0, dw - 1)
@@ -414,6 +471,8 @@ class StateEstimatorNode(Node):
         valid_z = (zs > 0.38) & (zs < 3.90)
         if int(np.count_nonzero(valid_z)) < 12:
             self.prev_vo_t = t_d
+            self.prev_vo_pose = self.filter.state.copy()
+            self.prev_vo_cov = self.filter.P.copy()
             self.prev_vo_gray = gray_s
             self.prev_vo_depth = depth_mm
             return
@@ -436,6 +495,8 @@ class StateEstimatorNode(Node):
         )
         if int(np.count_nonzero(offworld_keep)) < 12:
             self.prev_vo_t = t_d
+            self.prev_vo_pose = self.filter.state.copy()
+            self.prev_vo_cov = self.filter.P.copy()
             self.prev_vo_gray = gray_s
             self.prev_vo_depth = depth_mm
             return
@@ -448,29 +509,20 @@ class StateEstimatorNode(Node):
         img_pts = p1[valid_z][offworld_keep].astype(np.float64)
 
         ok, rvec, tvec, inliers = cv2.solvePnPRansac(
-            obj_pts, img_pts, K_s, self.dist_coeffs, iterationsCount=40, reprojectionError=2.5, confidence=0.98
+            obj_pts, img_pts, K_s, None, iterationsCount=25, reprojectionError=2.5, confidence=0.98
         )
         if ok and inliers is not None and len(inliers) >= 12:
             R_rel, _ = cv2.Rodrigues(rvec)
-            t_cam = -R_rel.T @ tvec.reshape(3)
-            # Optical -> camera link -> base_footprint (using IMU pitch-compensated tilt)
-            dx_link = float(t_cam[2])
-            dy_link = float(-t_cam[0])
-            dz_link = float(-t_cam[1])
-            cp, sp = math.cos(self.cam_pitch + self.pitch), math.sin(self.cam_pitch + self.pitch)
-            dx_cam_base = cp * dx_link + sp * dz_link
-            dy_cam_base = dy_link
-
-            # Camera yaw change (optical Y axis points down, so +yaw in ROS is -ry around optical Y)
-            R_cam = R_rel.T
-            # Optical +Z axis projected onto horizontal plane in prev camera link
-            fwd_link_z = R_cam[2, 2]
-            fwd_link_x = -R_cam[0, 2]
-            dyaw_vo = math.atan2(fwd_link_x, max(1e-6, fwd_link_z))
-
-            # Subtract camera lever arm (cam_x=0.34, cam_y=0.075) during turn
-            dx_base = dx_cam_base + self.cam_y * dyaw_vo
-            dy_base = dy_cam_base - self.cam_x * dyaw_vo
+            t_cam = self.rect_R1.T @ (-R_rel.T @ tvec.reshape(3))
+            R_cam = self.rect_R1.T @ R_rel.T @ self.rect_R1
+            cp, sp = math.cos(self.cam_pitch), math.sin(self.cam_pitch)
+            R_pitch = np.array([[cp, 0., sp], [0., 1., 0.], [-sp, 0., cp]])
+            R_opt_link = np.array([[0., 0., 1.], [-1., 0., 0.], [0., -1., 0.]])
+            R_base_cam = R_pitch @ R_opt_link
+            R_base_rel = R_base_cam @ R_cam @ R_base_cam.T
+            translation = R_base_cam @ t_cam - (R_base_rel - np.eye(3)) @ np.array([self.cam_x, self.cam_y, self.cam_z])
+            dx_base, dy_base = float(translation[0]), float(translation[1])
+            dyaw_vo = math.atan2(R_base_rel[1, 0], R_base_rel[0, 0])
 
             step_dist = math.hypot(dx_base, dy_base)
             if step_dist < 0.45 and abs(dyaw_vo) < 0.45:
@@ -478,10 +530,15 @@ class StateEstimatorNode(Node):
                 ds_vo = dx_base
                 ds_wheel_pred = self.vx * dt
                 discrepancy = abs(ds_vo - ds_wheel_pred)
-                vo_gain = 0.72 if discrepancy > max(0.02, 0.08 * dt) else 0.28
-                corr = vo_gain * (ds_vo - ds_wheel_pred)
-                self.x += corr * math.cos(self.yaw)
-                self.y += corr * math.sin(self.yaw)
+                anchor = self.prev_vo_pose
+                cy, sy = math.cos(anchor[2]), math.sin(anchor[2])
+                measured = [anchor[0] + cy * dx_base - sy * dy_base,
+                            anchor[1] + sy * dx_base + cy * dy_base,
+                            normalize_angle(anchor[2] + dyaw_vo)]
+                # Include the correlated anchor uncertainty; avoid fixed-gain pose blending.
+                noise = np.diag([.025**2, .035**2, .025**2]) + self.prev_vo_cov
+                if self.filter.update(measured, noise):
+                    self.x, self.y, self.yaw = self.filter.state
                 self.vo_updates += 1
 
                 # Longitudinal wheelspin slip estimator: compare wheel speed vs metric VO ground speed
@@ -495,6 +552,8 @@ class StateEstimatorNode(Node):
                 self.slip_ratio = 0.45 * max(long_slip, ang_slip) + 0.55 * self.slip_ratio
 
         self.prev_vo_t = t_d
+        self.prev_vo_pose = self.filter.state.copy()
+        self.prev_vo_cov = self.filter.P.copy()
         self.prev_vo_gray = gray_s
         self.prev_vo_depth = depth_mm
 
@@ -551,6 +610,9 @@ class StateEstimatorNode(Node):
                         self.x = 0.5 * (px0 + est_x)
                         self.y = 0.5 * (py0 + est_y)
                         self.yaw = normalize_angle(pyaw0 + 0.5 * normalize_angle(cam_wyaw - pyaw0))
+                        self.filter.state[:] = [self.x, self.y, self.yaw]
+                        self.filter.P = np.diag([.04**2, .04**2, .04**2])
+                        self.prev_vo_gray = None
                         self.aruco_locked = True
                         self.get_logger().info(
                             f"Starting-Zone ArUco ID={int(mid)} localization locked at "
@@ -560,19 +622,19 @@ class StateEstimatorNode(Node):
 
             # Gate outliers (>1.5 m from filter estimate) and apply smooth update
             if math.hypot(est_x - self.x, est_y - self.y) < 1.50:
-                self.x = 0.70 * self.x + 0.30 * est_x
-                self.y = 0.70 * self.y + 0.30 * est_y
-                dyaw = normalize_angle(cam_wyaw - self.yaw)
-                if abs(dyaw) < 0.45:
-                    self.yaw = normalize_angle(self.yaw + 0.30 * dyaw)
-                self.aruco_locked = True
+                if self.filter.update([est_x, est_y, cam_wyaw], np.diag([.05**2, .05**2, .05**2])):
+                    self.x, self.y, self.yaw = self.filter.state
+                    self.aruco_locked = True
 
     def _publish_state(self) -> None:
         now_msg = self.get_clock().now().to_msg()
         qx, qy, qz, qw = quat_from_yaw(self.yaw)
 
         odom = Odometry()
-        odom.header.stamp = now_msg
+        # A live publisher must not hide a stale wheel/gyro measurement.
+        source_t = min(self.last_odom_rx_t or 0., self.last_imu_rx_t or 0.)
+        odom.header.stamp.sec = int(source_t)
+        odom.header.stamp.nanosec = int((source_t - int(source_t)) * 1e9)
         odom.header.frame_id = "world"
         odom.child_frame_id = "base_footprint"
         odom.pose.pose.position.x = self.x
@@ -584,6 +646,11 @@ class StateEstimatorNode(Node):
         odom.pose.pose.orientation.w = qw
         odom.twist.twist.linear.x = self.vx
         odom.twist.twist.angular.z = self.wz
+        for i, ri in enumerate((0, 1, 5)):
+            for j, rj in enumerate((0, 1, 5)):
+                odom.pose.covariance[ri * 6 + rj] = float(self.filter.P[i, j])
+        for index in (2, 3, 4):
+            odom.pose.covariance[index * 6 + index] = 1e3
         self.odom_pub.publish(odom)
 
         lock_msg = Bool()
@@ -597,16 +664,33 @@ class StateEstimatorNode(Node):
         self._health_tick += 1
         if self._health_tick % 5 == 0:
             now_s = float(now_msg.sec) + 1e-9 * float(now_msg.nanosec)
+            stereo_age = round(now_s - self.last_stereo_rx_t, 3) if self.last_stereo_rx_t is not None else -1.0
+            tof_age = round(now_s - self.last_tof_rx_t, 3) if self.last_tof_rx_t is not None else -1.0
+            camera_ok = (not self.camera_cal_failed) and (not self.camera_degraded) and (0.0 <= stereo_age < 1.2)
+            tof_ok = 0.0 <= tof_age < 0.8
+            if camera_ok and tof_ok:
+                perception_mode = "STEREO_TOF_FUSION"
+            elif camera_ok:
+                perception_mode = "STEREO_ONLY"
+            elif tof_ok:
+                perception_mode = "TOF_ONLY_FALLBACK"
+            else:
+                perception_mode = "DEGRADED"
             h_msg = String()
             h_msg.data = json.dumps({
                 "odom_age_s": round(now_s - self.last_odom_rx_t, 3) if self.last_odom_rx_t is not None else -1.0,
                 "imu_age_s": round(now_s - self.last_imu_rx_t, 3) if self.last_imu_rx_t is not None else -1.0,
-                "stereo_age_s": round(now_s - self.last_stereo_rx_t, 3) if self.last_stereo_rx_t is not None else -1.0,
+                "stereo_age_s": stereo_age,
+                "tof_age_s": tof_age,
+                "camera_ok": bool(camera_ok),
+                "tof_ok": bool(tof_ok),
+                "perception_mode": perception_mode,
                 "gyro_bias_calibrated": bool(self._bias_calibrated),
                 "aruco_locked": bool(self.aruco_locked or self.use_gt),
                 "vo_updates": int(self.vo_updates),
                 "slip_ratio": round(float(self.slip_ratio), 3),
                 "is_calibrated": bool(self.is_calibrated),
+                "position_std_m": float(np.sqrt(max(self.filter.P[0, 0], self.filter.P[1, 1]))),
             })
             self.health_pub.publish(h_msg)
 

@@ -31,6 +31,7 @@ def generate_launch_description():
     autonomy = LaunchConfiguration("autonomy")
     rviz = LaunchConfiguration("rviz")
     use_ground_truth = LaunchConfiguration("use_ground_truth")
+    simulate_camera_failure = LaunchConfiguration("simulate_camera_failure")
     max_speed = LaunchConfiguration("max_speed")
     berm_rel_x = LaunchConfiguration("berm_rel_x")
     berm_rel_y = LaunchConfiguration("berm_rel_y")
@@ -91,6 +92,7 @@ def generate_launch_description():
         parameters=[{
             "use_sim_time": use_sim_time,
             "calibration_file": calib_file,
+            "simulate_calibration_failure": simulate_camera_failure,
         }],
         output="screen",
     )
@@ -159,18 +161,20 @@ def generate_launch_description():
             DeclareLaunchArgument("autonomy", default_value="true"),
             DeclareLaunchArgument("rviz", default_value="true"),
             DeclareLaunchArgument("use_ground_truth", default_value="false"),
+            DeclareLaunchArgument("simulate_camera_failure", default_value="false"),
             DeclareLaunchArgument("max_speed", default_value="0.62"),
             DeclareLaunchArgument("berm_rel_x", default_value="1.00"),
             DeclareLaunchArgument("berm_rel_y", default_value="4.25"),
             DeclareLaunchArgument("deadline_sec", default_value="600.0"),
             DeclareLaunchArgument("max_cycles", default_value="2"),
             DeclareLaunchArgument("scan_for_aruco_lock", default_value="false"),
-            DeclareLaunchArgument("enable_route_memory", default_value="true"),
+            DeclareLaunchArgument("enable_route_memory", default_value="false"),
             SetEnvironmentVariable("IGN_IP", "127.0.0.1"),
             SetEnvironmentVariable("ROS_LOCALHOST_ONLY", "1"),
             SetEnvironmentVariable("OMP_NUM_THREADS", "1"),
             SetEnvironmentVariable("OPENBLAS_NUM_THREADS", "1"),
             SetEnvironmentVariable("MKL_NUM_THREADS", "1"),
+            SetEnvironmentVariable("OPENCV_FOR_THREADS_NUM", "1"),
             set_ign_resource_path,
             set_ign_plugin_path,
             gz_sim,

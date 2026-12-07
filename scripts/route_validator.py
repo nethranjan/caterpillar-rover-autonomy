@@ -56,11 +56,11 @@ class RouteValidator:
     @staticmethod
     def _sample_cost(grid_np: np.ndarray, res_m: float, x: float, y: float) -> int:
         h, w = grid_np.shape
-        ix = int(x / res_m)
-        iy = int(y / res_m)
+        ix = math.floor(x / res_m)
+        iy = math.floor(y / res_m)
         if not (0 <= ix < w and 0 <= iy < h):
             return 100
-        return int(grid_np[iy, ix])
+        return 100 if grid_np[iy, ix] < 0 else int(grid_np[iy, ix])
 
     @staticmethod
     def _sample_terrain(
@@ -70,8 +70,8 @@ class RouteValidator:
         if terrain_layers is None or terrain_layers.shape[0] < 4:
             return False, 0.0, 0.0, 0.0, False
         _, h, w = terrain_layers.shape
-        ix = int(x / res_m)
-        iy = int(y / res_m)
+        ix = math.floor(x / res_m)
+        iy = math.floor(y / res_m)
         if not (0 <= ix < w and 0 <= iy < h):
             return False, 0.0, 100.0, 0.2, False
         obs = int(terrain_layers[0, iy, ix]) > 0

@@ -13,6 +13,8 @@ import signal
 import subprocess
 import sys
 import time
+import tempfile
+from simulation_scenarios import prepare_world
 
 
 def _set_pdeathsig() -> None:
@@ -111,19 +113,26 @@ def main() -> None:
     parser.add_argument("--deadline-sec", type=float, default=600.0, help="Run deadline seconds (600 Prelims / 900 Finale)")
     parser.add_argument("--max-cycles", type=int, default=2, help="Cycles to execute (0 = continuous until deadline)")
     parser.add_argument("--scan-aruco-lock", action="store_true", help="Rotate in Starting Zone until ArUco lock before launch")
+    parser.add_argument("--enable-route-memory", action="store_true", help="Opt in to validated saved-route reuse")
     parser.add_argument("--disable-route-memory", action="store_true", help="Disable persistent route memory reuse (baseline planner)")
     parser.add_argument("--keep-existing", action="store_true", help="Do not clean up stale simulation processes before starting")
+    parser.add_argument("--payload-kg", type=float, default=0., help="Fixed hopper load for the whole stress-test run")
+    parser.add_argument("--friction-scale", type=float, default=1., help="Rigid-contact friction sensitivity multiplier (0.2..1.5)")
+    parser.add_argument("--simulate-camera-failure", action="store_true", help="Simulate camera calibration failure to test ToF-only fallback")
     args = parser.parse_args()
+    if not (0 <= args.payload_kg <= 40 and .2 <= args.friction_scale <= 1.5):
+        parser.error("payload must be 0..40 kg and friction scale 0.2..1.5")
 
     if not args.keep_existing:
         _cleanup_stale_sim_processes()
 
     env = os.environ.copy()
     _load_ros_humble_env(env)
-    # Prevent OpenBLAS / MKL spin-wait contention across 6 ROS 2 Python processes on Intel i5
+    # Prevent OpenBLAS / MKL / OpenCV spin-wait contention across ROS 2 Python processes on Intel i3/i5
     env["OMP_NUM_THREADS"] = "1"
     env["OPENBLAS_NUM_THREADS"] = "1"
     env["MKL_NUM_THREADS"] = "1"
+    env["OPENCV_FOR_THREADS_NUM"] = "1"
     env.setdefault("IGN_IP", "127.0.0.1")
     env.setdefault("ROS_LOCALHOST_ONLY", "1")
     if env.get("DISPLAY"):
@@ -132,6 +141,8 @@ def main() -> None:
 
     pkg_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     world_file = os.path.join(pkg_root, "worlds", "arena.sdf")
+    scenario_dir = tempfile.TemporaryDirectory(prefix="rover-scenario-")
+    world_file = prepare_world(world_file, os.path.join(scenario_dir.name, "arena.sdf"), args.payload_kg, args.friction_scale)
     bridge_cfg = os.path.join(pkg_root, "config", "ros_gz_bridge.yaml")
     rviz_cfg = os.path.join(pkg_root, "config", "rover_stereo.rviz")
     xacro_file = os.path.join(pkg_root, "urdf", "rover.urdf.xacro")
@@ -173,6 +184,7 @@ def main() -> None:
             except Exception:
                 if p.poll() is None:
                     p.kill()
+        scenario_dir.cleanup()
         sys.exit(0)
 
     def _spawn(name: str, cmd: list, required: bool = True) -> None:
@@ -215,7 +227,10 @@ def main() -> None:
 
     print("Launching 6 Autonomous Stereo Navigation Algorithm Nodes...")
     node_specs = [
-        ("stereo_depth_calibrator.py", ["-p", f"calibration_file:={calib_file}"]),
+        ("stereo_depth_calibrator.py", [
+            "-p", f"calibration_file:={calib_file}",
+            "-p", f"simulate_calibration_failure:={'true' if args.simulate_camera_failure else 'false'}",
+        ]),
         ("state_estimator.py", [
             "-p", f"use_ground_truth:={'true' if args.use_ground_truth else 'false'}",
             "-p", f"calibration_file:={calib_file}",
@@ -224,7 +239,7 @@ def main() -> None:
         ("gap_confidence_evaluator.py", []),
         ("theta_star_adaptive_dwa_planner.py", [
             "-p", f"max_linear_speed:={args.max_speed}",
-            "-p", f"enable_route_memory:={'false' if args.disable_route_memory else 'true'}",
+            "-p", f"enable_route_memory:={'true' if args.enable_route_memory and not args.disable_route_memory else 'false'}",
         ]),
         ("mission_state_machine.py", [
             "-p", f"max_linear_speed:={args.max_speed}",
@@ -233,7 +248,7 @@ def main() -> None:
             "-p", f"deadline_sec:={args.deadline_sec}",
             "-p", f"max_cycles:={args.max_cycles}",
             "-p", f"scan_for_aruco_lock:={'true' if args.scan_aruco_lock else 'false'}",
-            "-p", f"enable_route_memory:={'false' if args.disable_route_memory else 'true'}",
+            "-p", f"enable_route_memory:={'true' if args.enable_route_memory and not args.disable_route_memory else 'false'}",
         ]),
     ]
     for fname, extra_args in node_specs:

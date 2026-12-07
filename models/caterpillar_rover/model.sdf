@@ -58,10 +58,15 @@
       <visual name="standoff_3"><pose>-0.295 0.195 0.1495 0 0 0</pose><geometry><cylinder><radius>0.006</radius><length>0.050</length></cylinder></geometry><material><ambient>0.8 0.6 0.2 1</ambient><diffuse>0.9 0.7 0.25 1</diffuse></material></visual>
       <visual name="standoff_4"><pose>-0.295 -0.195 0.1495 0 0 0</pose><geometry><cylinder><radius>0.006</radius><length>0.050</length></cylinder></geometry><material><ambient>0.8 0.6 0.2 1</ambient><diffuse>0.9 0.7 0.25 1</diffuse></material></visual>
 
-      <!-- Acrylic Enclosure Walls -->
-      <visual name="glass_left"><pose>0 0.205 0.1495 0 0 0</pose><geometry><box><size>0.610 0.004 0.050</size></box></geometry><material><ambient>0.20 0.65 0.85 1</ambient><diffuse>0.28 0.78 0.96 1</diffuse></material></visual>
-      <visual name="glass_right"><pose>0 -0.205 0.1495 0 0 0</pose><geometry><box><size>0.610 0.004 0.050</size></box></geometry><material><ambient>0.20 0.65 0.85 1</ambient><diffuse>0.28 0.78 0.96 1</diffuse></material></visual>
-      <visual name="glass_rear"><pose>-0.305 0 0.1495 0 0 0</pose><geometry><box><size>0.004 0.408 0.050</size></box></geometry><material><ambient>0.20 0.65 0.85 1</ambient><diffuse>0.28 0.78 0.96 1</diffuse></material></visual>
+      <!-- Acrylic Enclosure Walls (14 cm ground clearance bay with ToF optical apertures) -->
+      <visual name="glass_left_front"><pose>0.1625 0.205 0.1495 0 0 0</pose><geometry><box><size>0.285 0.004 0.050</size></box></geometry><material><ambient>0.20 0.65 0.85 1</ambient><diffuse>0.28 0.78 0.96 1</diffuse></material></visual>
+      <visual name="glass_left_rear"><pose>-0.1625 0.205 0.1495 0 0 0</pose><geometry><box><size>0.285 0.004 0.050</size></box></geometry><material><ambient>0.20 0.65 0.85 1</ambient><diffuse>0.28 0.78 0.96 1</diffuse></material></visual>
+      <visual name="glass_right_front"><pose>0.1625 -0.205 0.1495 0 0 0</pose><geometry><box><size>0.285 0.004 0.050</size></box></geometry><material><ambient>0.20 0.65 0.85 1</ambient><diffuse>0.28 0.78 0.96 1</diffuse></material></visual>
+      <visual name="glass_right_rear"><pose>-0.1625 -0.205 0.1495 0 0 0</pose><geometry><box><size>0.285 0.004 0.050</size></box></geometry><material><ambient>0.20 0.65 0.85 1</ambient><diffuse>0.28 0.78 0.96 1</diffuse></material></visual>
+      <visual name="glass_rear_left"><pose>-0.305 0.112 0.1495 0 0 0</pose><geometry><box><size>0.004 0.184 0.050</size></box></geometry><material><ambient>0.20 0.65 0.85 1</ambient><diffuse>0.28 0.78 0.96 1</diffuse></material></visual>
+      <visual name="glass_rear_right"><pose>-0.305 -0.112 0.1495 0 0 0</pose><geometry><box><size>0.004 0.184 0.050</size></box></geometry><material><ambient>0.20 0.65 0.85 1</ambient><diffuse>0.28 0.78 0.96 1</diffuse></material></visual>
+      <visual name="glass_front_left"><pose>0.305 0.190 0.1495 0 0 0</pose><geometry><box><size>0.004 0.030 0.050</size></box></geometry><material><ambient>0.20 0.65 0.85 1</ambient><diffuse>0.28 0.78 0.96 1</diffuse></material></visual>
+      <visual name="glass_front_right"><pose>0.305 -0.190 0.1495 0 0 0</pose><geometry><box><size>0.004 0.030 0.050</size></box></geometry><material><ambient>0.20 0.65 0.85 1</ambient><diffuse>0.28 0.78 0.96 1</diffuse></material></visual>
 
       <!-- Intel i5 Mini PC -->
       <visual name="intel_i5_minipc_body">
@@ -220,6 +225,7 @@
           <horizontal_fov>1.75</horizontal_fov>
           <image><width>1280</width><height>720</height><format>L8</format></image>
           <clip><near>0.10</near><far>15.0</far></clip>
+              <noise><type>gaussian</type><mean>0</mean><stddev>0.005</stddev></noise>
         </camera>
         <always_on>1</always_on><visualize>false</visualize>
       </sensor>
@@ -243,6 +249,7 @@
           <horizontal_fov>1.75</horizontal_fov>
           <image><width>1280</width><height>720</height><format>L8</format></image>
           <clip><near>0.10</near><far>15.0</far></clip>
+              <noise><type>gaussian</type><mean>0</mean><stddev>0.005</stddev></noise>
         </camera>
         <always_on>1</always_on><visualize>false</visualize>
       </sensor>
@@ -251,37 +258,117 @@
       <visual name="sharp_fl_vis"><pose>0.312 0.175 0.130 0 0 0</pose><geometry><box><size>0.015 0.030 0.014</size></box></geometry><material><ambient>0.1 0.1 0.1 1</ambient><diffuse>0.2 0.2 0.2 1</diffuse></material></visual>
       <sensor name="sharp_ir_fl" type="gpu_lidar">
         <pose>0.320 0.175 0.130 0 0.05 0</pose><topic>sharp_ir/front_left</topic><update_rate>25</update_rate>
-        <lidar><scan><horizontal><samples>3</samples><resolution>1</resolution><min_angle>-0.03</min_angle><max_angle>0.03</max_angle></horizontal></scan><range><min>0.10</min><max>0.80</max><resolution>0.01</resolution></range></lidar>
+        <lidar><scan><horizontal><samples>3</samples><resolution>1</resolution><min_angle>-0.03</min_angle><max_angle>0.03</max_angle></horizontal></scan><range><min>0.10</min><max>0.80</max><resolution>0.01</resolution></range><noise><type>gaussian</type><mean>0</mean><stddev>0.008</stddev></noise></lidar>
         <always_on>1</always_on><visualize>false</visualize>
       </sensor>
 
       <visual name="sharp_fr_vis"><pose>0.312 -0.175 0.130 0 0 0</pose><geometry><box><size>0.015 0.030 0.014</size></box></geometry><material><ambient>0.1 0.1 0.1 1</ambient><diffuse>0.2 0.2 0.2 1</diffuse></material></visual>
       <sensor name="sharp_ir_fr" type="gpu_lidar">
         <pose>0.320 -0.175 0.130 0 0.05 0</pose><topic>sharp_ir/front_right</topic><update_rate>25</update_rate>
-        <lidar><scan><horizontal><samples>3</samples><resolution>1</resolution><min_angle>-0.03</min_angle><max_angle>0.03</max_angle></horizontal></scan><range><min>0.10</min><max>0.80</max><resolution>0.01</resolution></range></lidar>
+        <lidar><scan><horizontal><samples>3</samples><resolution>1</resolution><min_angle>-0.03</min_angle><max_angle>0.03</max_angle></horizontal></scan><range><min>0.10</min><max>0.80</max><resolution>0.01</resolution></range><noise><type>gaussian</type><mean>0</mean><stddev>0.008</stddev></noise></lidar>
         <always_on>1</always_on><visualize>false</visualize>
       </sensor>
 
       <visual name="sharp_cl_vis"><pose>0.312 0.135 0.115 0 0.55 0</pose><geometry><box><size>0.015 0.030 0.014</size></box></geometry><material><ambient>0.1 0.1 0.1 1</ambient><diffuse>0.2 0.2 0.2 1</diffuse></material></visual>
       <sensor name="sharp_ir_crater_l" type="gpu_lidar">
         <pose>0.320 0.135 0.115 0 0.55 0</pose><topic>sharp_ir/crater_left</topic><update_rate>25</update_rate>
-        <lidar><scan><horizontal><samples>3</samples><resolution>1</resolution><min_angle>-0.03</min_angle><max_angle>0.03</max_angle></horizontal></scan><range><min>0.10</min><max>0.80</max><resolution>0.01</resolution></range></lidar>
+        <lidar><scan><horizontal><samples>3</samples><resolution>1</resolution><min_angle>-0.03</min_angle><max_angle>0.03</max_angle></horizontal></scan><range><min>0.10</min><max>0.80</max><resolution>0.01</resolution></range><noise><type>gaussian</type><mean>0</mean><stddev>0.008</stddev></noise></lidar>
         <always_on>1</always_on><visualize>false</visualize>
       </sensor>
 
       <visual name="sharp_cr_vis"><pose>0.312 -0.135 0.115 0 0.55 0</pose><geometry><box><size>0.015 0.030 0.014</size></box></geometry><material><ambient>0.1 0.1 0.1 1</ambient><diffuse>0.2 0.2 0.2 1</diffuse></material></visual>
       <sensor name="sharp_ir_crater_r" type="gpu_lidar">
         <pose>0.320 -0.135 0.115 0 0.55 0</pose><topic>sharp_ir/crater_right</topic><update_rate>25</update_rate>
-        <lidar><scan><horizontal><samples>3</samples><resolution>1</resolution><min_angle>-0.03</min_angle><max_angle>0.03</max_angle></horizontal></scan><range><min>0.10</min><max>0.80</max><resolution>0.01</resolution></range></lidar>
+        <lidar><scan><horizontal><samples>3</samples><resolution>1</resolution><min_angle>-0.03</min_angle><max_angle>0.03</max_angle></horizontal></scan><range><min>0.10</min><max>0.80</max><resolution>0.01</resolution></range><noise><type>gaussian</type><mean>0</mean><stddev>0.008</stddev></noise></lidar>
         <always_on>1</always_on><visualize>false</visualize>
       </sensor>
 
-      <!-- Compass-free IMU -->
+      <!-- 5x Laser ToF Ranging Sensors inside acrylic bay at 14cm ground clearance -->
+      <!-- 2x Front TOF400C VL53L1X (4.0m range, 27 deg FoV) -->
+      <visual name="tof_fl_vis"><pose>0.296 0.158 0.140 0 0 0</pose><geometry><box><size>0.010 0.022 0.014</size></box></geometry><material><ambient>0.05 0.08 0.16 1</ambient><diffuse>0.10 0.16 0.30 1</diffuse></material></visual>
+      <sensor name="tof_front_left" type="gpu_lidar">
+        <pose>0.303 0.158 0.140 0 0 0</pose>
+        <topic>tof/front_left</topic>
+        <update_rate>25</update_rate>
+        <ignition_frame_id>tof_fl_link</ignition_frame_id>
+        <lidar>
+          <scan><horizontal><samples>9</samples><resolution>1</resolution><min_angle>-0.2356</min_angle><max_angle>0.2356</max_angle></horizontal></scan>
+          <range><min>0.04</min><max>4.00</max><resolution>0.005</resolution></range>
+          <noise><type>gaussian</type><mean>0</mean><stddev>0.012</stddev></noise>
+        </lidar>
+        <always_on>1</always_on><visualize>false</visualize>
+      </sensor>
+
+      <visual name="tof_fr_vis"><pose>0.296 -0.158 0.140 0 0 0</pose><geometry><box><size>0.010 0.022 0.014</size></box></geometry><material><ambient>0.05 0.08 0.16 1</ambient><diffuse>0.10 0.16 0.30 1</diffuse></material></visual>
+      <sensor name="tof_front_right" type="gpu_lidar">
+        <pose>0.303 -0.158 0.140 0 0 0</pose>
+        <topic>tof/front_right</topic>
+        <update_rate>25</update_rate>
+        <ignition_frame_id>tof_fr_link</ignition_frame_id>
+        <lidar>
+          <scan><horizontal><samples>9</samples><resolution>1</resolution><min_angle>-0.2356</min_angle><max_angle>0.2356</max_angle></horizontal></scan>
+          <range><min>0.04</min><max>4.00</max><resolution>0.005</resolution></range>
+          <noise><type>gaussian</type><mean>0</mean><stddev>0.012</stddev></noise>
+        </lidar>
+        <always_on>1</always_on><visualize>false</visualize>
+      </sensor>
+
+      <!-- 2x Centre Side VL53L0X (2.0m range, 25 deg FoV) -->
+      <visual name="tof_left_vis"><pose>0.000 0.194 0.140 0 0 0</pose><geometry><box><size>0.020 0.010 0.014</size></box></geometry><material><ambient>0.28 0.08 0.32 1</ambient><diffuse>0.42 0.14 0.50 1</diffuse></material></visual>
+      <sensor name="tof_left" type="gpu_lidar">
+        <pose>0.000 0.200 0.140 0 0 1.5708</pose>
+        <topic>tof/left</topic>
+        <update_rate>25</update_rate>
+        <ignition_frame_id>tof_left_link</ignition_frame_id>
+        <lidar>
+          <scan><horizontal><samples>7</samples><resolution>1</resolution><min_angle>-0.218</min_angle><max_angle>0.218</max_angle></horizontal></scan>
+          <range><min>0.03</min><max>2.00</max><resolution>0.005</resolution></range>
+          <noise><type>gaussian</type><mean>0</mean><stddev>0.010</stddev></noise>
+        </lidar>
+        <always_on>1</always_on><visualize>false</visualize>
+      </sensor>
+
+      <visual name="tof_right_vis"><pose>0.000 -0.194 0.140 0 0 0</pose><geometry><box><size>0.020 0.010 0.014</size></box></geometry><material><ambient>0.28 0.08 0.32 1</ambient><diffuse>0.42 0.14 0.50 1</diffuse></material></visual>
+      <sensor name="tof_right" type="gpu_lidar">
+        <pose>0.000 -0.200 0.140 0 0 -1.5708</pose>
+        <topic>tof/right</topic>
+        <update_rate>25</update_rate>
+        <ignition_frame_id>tof_right_link</ignition_frame_id>
+        <lidar>
+          <scan><horizontal><samples>7</samples><resolution>1</resolution><min_angle>-0.218</min_angle><max_angle>0.218</max_angle></horizontal></scan>
+          <range><min>0.03</min><max>2.00</max><resolution>0.005</resolution></range>
+          <noise><type>gaussian</type><mean>0</mean><stddev>0.010</stddev></noise>
+        </lidar>
+        <always_on>1</always_on><visualize>false</visualize>
+      </sensor>
+
+      <!-- 1x Rear VL53L0X (2.0m range, 25 deg FoV, clears hopper z>=0.140) -->
+      <visual name="tof_rear_vis"><pose>-0.294 0.000 0.134 0 0 0</pose><geometry><box><size>0.010 0.020 0.012</size></box></geometry><material><ambient>0.28 0.08 0.32 1</ambient><diffuse>0.42 0.14 0.50 1</diffuse></material></visual>
+      <sensor name="tof_rear" type="gpu_lidar">
+        <pose>-0.300 0.000 0.134 0 0 3.14159</pose>
+        <topic>tof/rear</topic>
+        <update_rate>25</update_rate>
+        <ignition_frame_id>tof_rear_link</ignition_frame_id>
+        <lidar>
+          <scan><horizontal><samples>7</samples><resolution>1</resolution><min_angle>-0.218</min_angle><max_angle>0.218</max_angle></horizontal></scan>
+          <range><min>0.03</min><max>2.00</max><resolution>0.005</resolution></range>
+          <noise><type>gaussian</type><mean>0</mean><stddev>0.010</stddev></noise>
+        </lidar>
+        <always_on>1</always_on><visualize>false</visualize>
+      </sensor>
+
+      <!-- Compass-free MPU-6050 3-Axis Accelerometer & Gyroscope IMU -->
+      <visual name="mpu6050_imu_vis">
+        <pose>0 0 0.186 0 0 0</pose>
+        <geometry><box><size>0.030 0.030 0.012</size></box></geometry>
+        <material><ambient>0.05 0.18 0.55 1</ambient><diffuse>0.08 0.28 0.80 1</diffuse></material>
+      </visual>
       <sensor name="imu_sensor" type="imu">
         <pose>0 0 0.186 0 0 0</pose>
         <always_on>1</always_on>
         <update_rate>50</update_rate>
         <topic>imu</topic>
+<imu><angular_velocity><x><noise type="gaussian"><mean>0</mean><stddev>0.002</stddev><bias_mean>0.0003</bias_mean><bias_stddev>0.0001</bias_stddev></noise></x><y><noise type="gaussian"><mean>0</mean><stddev>0.002</stddev><bias_mean>0.0003</bias_mean><bias_stddev>0.0001</bias_stddev></noise></y><z><noise type="gaussian"><mean>0</mean><stddev>0.002</stddev><bias_mean>0.0003</bias_mean><bias_stddev>0.0001</bias_stddev></noise></z></angular_velocity><linear_acceleration><x><noise type="gaussian"><mean>0</mean><stddev>0.03</stddev></noise></x><y><noise type="gaussian"><mean>0</mean><stddev>0.03</stddev></noise></y><z><noise type="gaussian"><mean>0</mean><stddev>0.03</stddev></noise></z></linear_acceleration></imu>
       </sensor>
     </link>
 
@@ -289,45 +376,45 @@
     <link name="front_left_wheel">
       <pose>0.200 0.285 0.100 0 0 0</pose>
       <inertial><pose>0 0 0 1.5708 0 0</pose><mass>1.5</mass><inertia><ixx>0.0042</ixx><iyy>0.0042</iyy><izz>0.0075</izz></inertia></inertial>
-      <collision name="col"><pose>0 0 0 1.5708 0 0</pose><geometry><cylinder><radius>0.100</radius><length>0.060</length></cylinder></geometry><surface><friction><ode><mu>0.82</mu><mu2>0.82</mu2></ode></friction><contact><ode><kp>80000</kp><kd>400</kd><min_depth>0.002</min_depth></ode></contact></surface></collision>
+      <collision name="col"><pose>0 0 0 1.5708 0 0</pose><geometry><cylinder><radius>0.100</radius><length>0.060</length></cylinder></geometry><surface><friction><ode><mu>0.82</mu><mu2>0.52</mu2></ode></friction><contact><ode><kp>80000</kp><kd>400</kd><min_depth>0.002</min_depth></ode></contact></surface></collision>
       <visual name="vis"><geometry><mesh><uri>meshes/cage_wheel.obj</uri></mesh></geometry><material><ambient>0.18 0.20 0.24 1</ambient><diffuse>0.26 0.28 0.32 1</diffuse><pbr><metal><metalness>0.8</metalness><roughness>0.35</roughness></metal></pbr></material></visual>
     </link>
     <joint name="front_left_wheel_joint" type="revolute">
       <parent>base_link</parent><child>front_left_wheel</child>
-      <axis><xyz>0 1 0</xyz><limit><lower>-1e16</lower><upper>1e16</upper><effort>9.81</effort><velocity>11.50</velocity></limit><dynamics><damping>0.04</damping><friction>0.03</friction></dynamics></axis>
+      <axis><xyz>0 1 0</xyz><limit><lower>-1e16</lower><upper>1e16</upper><effort>9.81</effort><velocity>7.20</velocity></limit><dynamics><damping>0.04</damping><friction>0.03</friction></dynamics></axis>
     </joint>
 
     <link name="front_right_wheel">
       <pose>0.200 -0.285 0.100 0 0 0</pose>
       <inertial><pose>0 0 0 1.5708 0 0</pose><mass>1.5</mass><inertia><ixx>0.0042</ixx><iyy>0.0042</iyy><izz>0.0075</izz></inertia></inertial>
-      <collision name="col"><pose>0 0 0 1.5708 0 0</pose><geometry><cylinder><radius>0.100</radius><length>0.060</length></cylinder></geometry><surface><friction><ode><mu>0.82</mu><mu2>0.82</mu2></ode></friction><contact><ode><kp>80000</kp><kd>400</kd><min_depth>0.002</min_depth></ode></contact></surface></collision>
+      <collision name="col"><pose>0 0 0 1.5708 0 0</pose><geometry><cylinder><radius>0.100</radius><length>0.060</length></cylinder></geometry><surface><friction><ode><mu>0.82</mu><mu2>0.52</mu2></ode></friction><contact><ode><kp>80000</kp><kd>400</kd><min_depth>0.002</min_depth></ode></contact></surface></collision>
       <visual name="vis"><geometry><mesh><uri>meshes/cage_wheel.obj</uri></mesh></geometry><material><ambient>0.18 0.20 0.24 1</ambient><diffuse>0.26 0.28 0.32 1</diffuse><pbr><metal><metalness>0.8</metalness><roughness>0.35</roughness></metal></pbr></material></visual>
     </link>
     <joint name="front_right_wheel_joint" type="revolute">
       <parent>base_link</parent><child>front_right_wheel</child>
-      <axis><xyz>0 1 0</xyz><limit><lower>-1e16</lower><upper>1e16</upper><effort>9.81</effort><velocity>11.50</velocity></limit><dynamics><damping>0.04</damping><friction>0.03</friction></dynamics></axis>
+      <axis><xyz>0 1 0</xyz><limit><lower>-1e16</lower><upper>1e16</upper><effort>9.81</effort><velocity>7.20</velocity></limit><dynamics><damping>0.04</damping><friction>0.03</friction></dynamics></axis>
     </joint>
 
     <link name="rear_left_wheel">
       <pose>-0.200 0.285 0.100 0 0 0</pose>
       <inertial><pose>0 0 0 1.5708 0 0</pose><mass>1.5</mass><inertia><ixx>0.0042</ixx><iyy>0.0042</iyy><izz>0.0075</izz></inertia></inertial>
-      <collision name="col"><pose>0 0 0 1.5708 0 0</pose><geometry><cylinder><radius>0.100</radius><length>0.060</length></cylinder></geometry><surface><friction><ode><mu>0.82</mu><mu2>0.82</mu2></ode></friction><contact><ode><kp>80000</kp><kd>400</kd><min_depth>0.002</min_depth></ode></contact></surface></collision>
+      <collision name="col"><pose>0 0 0 1.5708 0 0</pose><geometry><cylinder><radius>0.100</radius><length>0.060</length></cylinder></geometry><surface><friction><ode><mu>0.82</mu><mu2>0.52</mu2></ode></friction><contact><ode><kp>80000</kp><kd>400</kd><min_depth>0.002</min_depth></ode></contact></surface></collision>
       <visual name="vis"><geometry><mesh><uri>meshes/cage_wheel.obj</uri></mesh></geometry><material><ambient>0.18 0.20 0.24 1</ambient><diffuse>0.26 0.28 0.32 1</diffuse><pbr><metal><metalness>0.8</metalness><roughness>0.35</roughness></metal></pbr></material></visual>
     </link>
     <joint name="rear_left_wheel_joint" type="revolute">
       <parent>base_link</parent><child>rear_left_wheel</child>
-      <axis><xyz>0 1 0</xyz><limit><lower>-1e16</lower><upper>1e16</upper><effort>9.81</effort><velocity>11.50</velocity></limit><dynamics><damping>0.04</damping><friction>0.03</friction></dynamics></axis>
+      <axis><xyz>0 1 0</xyz><limit><lower>-1e16</lower><upper>1e16</upper><effort>9.81</effort><velocity>7.20</velocity></limit><dynamics><damping>0.04</damping><friction>0.03</friction></dynamics></axis>
     </joint>
 
     <link name="rear_right_wheel">
       <pose>-0.200 -0.285 0.100 0 0 0</pose>
       <inertial><pose>0 0 0 1.5708 0 0</pose><mass>1.5</mass><inertia><ixx>0.0042</ixx><iyy>0.0042</iyy><izz>0.0075</izz></inertia></inertial>
-      <collision name="col"><pose>0 0 0 1.5708 0 0</pose><geometry><cylinder><radius>0.100</radius><length>0.060</length></cylinder></geometry><surface><friction><ode><mu>0.82</mu><mu2>0.82</mu2></ode></friction><contact><ode><kp>80000</kp><kd>400</kd><min_depth>0.002</min_depth></ode></contact></surface></collision>
+      <collision name="col"><pose>0 0 0 1.5708 0 0</pose><geometry><cylinder><radius>0.100</radius><length>0.060</length></cylinder></geometry><surface><friction><ode><mu>0.82</mu><mu2>0.52</mu2></ode></friction><contact><ode><kp>80000</kp><kd>400</kd><min_depth>0.002</min_depth></ode></contact></surface></collision>
       <visual name="vis"><geometry><mesh><uri>meshes/cage_wheel.obj</uri></mesh></geometry><material><ambient>0.18 0.20 0.24 1</ambient><diffuse>0.26 0.28 0.32 1</diffuse><pbr><metal><metalness>0.8</metalness><roughness>0.35</roughness></metal></pbr></material></visual>
     </link>
     <joint name="rear_right_wheel_joint" type="revolute">
       <parent>base_link</parent><child>rear_right_wheel</child>
-      <axis><xyz>0 1 0</xyz><limit><lower>-1e16</lower><upper>1e16</upper><effort>9.81</effort><velocity>11.50</velocity></limit><dynamics><damping>0.04</damping><friction>0.03</friction></dynamics></axis>
+      <axis><xyz>0 1 0</xyz><limit><lower>-1e16</lower><upper>1e16</upper><effort>9.81</effort><velocity>7.20</velocity></limit><dynamics><damping>0.04</damping><friction>0.03</friction></dynamics></axis>
     </joint>
 
     <!-- 4WD Differential Drive (High-speed 1.15 m/s + High-accel 3.50 m/s^2), Joint States & True World Odometry -->
@@ -338,10 +425,10 @@
       <right_joint>rear_right_wheel_joint</right_joint>
       <wheel_separation>0.570</wheel_separation>
       <wheel_radius>0.100</wheel_radius>
-      <max_linear_velocity>1.15</max_linear_velocity>
-      <min_linear_velocity>-1.15</min_linear_velocity>
-      <max_angular_velocity>2.20</max_angular_velocity>
-      <min_angular_velocity>-2.20</min_angular_velocity>
+      <max_linear_velocity>0.66</max_linear_velocity>
+      <min_linear_velocity>-0.66</min_linear_velocity>
+      <max_angular_velocity>1.80</max_angular_velocity>
+      <min_angular_velocity>-1.80</min_angular_velocity>
       <max_linear_acceleration>3.50</max_linear_acceleration>
       <max_angular_acceleration>8.00</max_angular_acceleration>
       <odom_publish_frequency>30</odom_publish_frequency>

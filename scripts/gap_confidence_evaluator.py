@@ -36,7 +36,7 @@ class GapConfidenceEvaluatorNode(Node):
     """Scores candidate gaps (>90% gate) with spatial tracking and renders debug overlay."""
 
     ROVER_WIDTH_M = 0.630
-    SIDE_MARGIN_M = 0.025
+    SIDE_MARGIN_M = 0.165
     MIN_PASS_WIDTH_M = ROVER_WIDTH_M + 2.0 * SIDE_MARGIN_M  # 0.680 m
     CONFIDENCE_THRESHOLD = 90.0
     BASELINE_M = 0.150
@@ -102,15 +102,18 @@ class GapConfidenceEvaluatorNode(Node):
         hits = float(gap.get("support_hits", 4.0))
         gx, gy = float(gap["gx"]), float(gap["gy"])
 
-        if w_gap < self.MIN_PASS_WIDTH_M:
-            ratio = max(0.0, w_gap / self.MIN_PASS_WIDTH_M)
+        # This is a heuristic score, not a calibrated success probability.
+        depth_sigma = dist * dist * .5 / ((self.fx * 480. / 1280.) * self.BASELINE_M)
+        conservative_width = w_gap - 2.0 * depth_sigma
+        if conservative_width < self.MIN_PASS_WIDTH_M:
+            ratio = max(0.0, conservative_width / self.MIN_PASS_WIDTH_M)
             conf = min(78.0, 78.0 * ratio)
             tr = self._match_track(gx, gy, now_s)
             if tr is not None:
                 tr["x"], tr["y"], tr["conf"], tr["t"] = gx, gy, conf, now_s
             return conf
 
-        extra = min(0.45, w_gap - self.MIN_PASS_WIDTH_M)
+        extra = min(0.45, conservative_width - self.MIN_PASS_WIDTH_M)
         clearance_score = 0.93 + 0.07 * (extra / 0.45)
 
         rel_err = (dist * 0.35) / (self.fx * self.BASELINE_M)
@@ -120,11 +123,14 @@ class GapConfidenceEvaluatorNode(Node):
         raw_conf = 100.0 * (0.65 * clearance_score + 0.25 * accuracy_score + 0.10 * density_score)
         tr = self._match_track(gx, gy, now_s)
         if tr is not None:
+            tr["observations"] = tr.get("observations", 1) + 1
             smoothed = 0.45 * raw_conf + 0.55 * tr["conf"]
+            if tr["observations"] < 3:
+                smoothed = min(smoothed, 89.0)
             tr["x"], tr["y"], tr["conf"], tr["t"] = gx, gy, smoothed, now_s
         else:
             # Start new wide gap slightly conservatively until seen across 2+ frames
-            smoothed = min(raw_conf, 91.5)
+            smoothed = min(raw_conf, 89.0)
             self._tracks.append({"x": gx, "y": gy, "conf": smoothed, "t": now_s})
 
         return min(99.8, smoothed)

@@ -12,6 +12,8 @@ install(
   PROGRAMS
     scripts/stereo_depth_calibrator.py
     scripts/stereo_calibration_tool.py
+    scripts/simulation_scenarios.py
+    scripts/navigation_core.py
     scripts/state_estimator.py
     scripts/obstacle_gap_mapper.py
     scripts/gap_confidence_evaluator.py

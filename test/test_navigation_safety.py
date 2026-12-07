@@ -1,0 +1,403 @@
+"""Regression scenarios for route clearance, unseen space and estimator consistency."""
+import math
+import pathlib
+import sys
+import unittest
+import numpy as np
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'scripts'))
+from navigation_core import plan_route, line_cost, line_cells, PlanarEKF
+
+
+class RoutingTests(unittest.TestCase):
+    def test_diagonal_does_not_cut_corner(self):
+        grid = np.array([[0, 100], [100, 0]], dtype=np.int8)
+        self.assertFalse(math.isfinite(line_cost(grid, (0, 0), (1, 1))))
+        self.assertEqual(plan_route(grid, 1., (.5, .5), (1.5, 1.5)), [])
+
+    def test_unknown_is_not_executable(self):
+        grid = np.zeros((5, 10), dtype=np.int8)
+        grid[:, 4:6] = -1
+        self.assertTrue(math.isfinite(line_cost(grid, (1, 2), (8, 2))))
+        self.assertFalse(math.isfinite(line_cost(grid, (1, 2), (8, 2), allow_unknown=False)))
+
+    def test_prefers_wide_detour_to_expensive_shortcut(self):
+        grid = np.zeros((40, 80), dtype=np.int8)
+        grid[14:26, 20:60] = 85
+        path = plan_route(grid, .05, (.2, 1.), (3.7, 1.))
+        self.assertGreater(len(path), 2)
+        cells = [(int(x/.05), int(y/.05)) for x,y in path]
+        direct = line_cost(grid, cells[0], cells[-1])
+        routed = sum(line_cost(grid,a,b) for a,b in zip(cells,cells[1:]))
+        self.assertLess(routed, direct * .7)
+
+    def test_alternative_route_when_first_corridor_blocked(self):
+        grid = np.zeros((60, 100), dtype=np.int8)
+        grid[15:45, 45:55] = 100
+        path = plan_route(grid,.05,(.5,1.5),(4.5,1.5))
+        self.assertTrue(path)
+        first_side = min(y for x,y in path) < .75
+        if first_side:
+            grid[:15,45:55] = 100
+        else:
+            grid[45:,45:55] = 100
+        other = plan_route(grid,.05,(.5,1.5),(4.5,1.5))
+        self.assertTrue(other)
+        self.assertNotEqual(first_side, min(y for x,y in other) < .75)
+
+    def test_no_false_success_when_goal_unreachable(self):
+        grid=np.zeros((20,20),dtype=np.int8);grid[:,10]=100
+        self.assertEqual(plan_route(grid,.1,(.2,.5),(1.8,.5)),[])
+
+    def test_clear_direct_route_stays_short(self):
+        grid=np.zeros((100,180),dtype=np.int8)
+        path=plan_route(grid,.05,(7.8,4.),(1.,.75))
+        self.assertEqual(len(path),2)
+        self.assertLess(abs(math.dist(*path)-math.dist((7.8,4.),(1.,.75))),.08)
+
+
+class FilterTests(unittest.TestCase):
+    def test_slip_increases_uncertainty(self):
+        a,b=PlanarEKF(0,0,0),PlanarEKF(0,0,0)
+        for _ in range(20):
+            a.predict(distance=.05,slip=0)
+            b.predict(distance=.05,slip=.8)
+        self.assertGreater(b.P[0,0] - .08**2, (a.P[0,0] - .08**2)*20)
+
+    def test_lateral_and_yaw_observations_are_fused(self):
+        f=PlanarEKF(0,0,0)
+        self.assertTrue(f.update([0,.1,.1],np.eye(3)*.001))
+        self.assertGreater(f.state[1],.05)
+        self.assertGreater(f.state[2],.05)
+        self.assertTrue(np.all(np.linalg.eigvalsh(f.P)>0))
+
+    def test_pose_outlier_is_rejected(self):
+        f=PlanarEKF(0,0,0)
+        self.assertFalse(f.update([5,5,2],np.eye(3)*.001))
+        np.testing.assert_array_equal(f.state,[0,0,0])
+
+    def test_yaw_wrap(self):
+        f=PlanarEKF(0,0,math.pi-.01)
+        self.assertTrue(f.update([0,0,-math.pi+.01],np.eye(3)*.001))
+        self.assertLess(abs(abs(f.state[2])-math.pi),.02)
+
+
+# Exercise production ROS-node methods without starting DDS or Gazebo sockets.
+from types import SimpleNamespace, MethodType
+import cv2
+from builtin_interfaces.msg import Time
+from obstacle_gap_mapper import ObstacleGapMapperNode
+from theta_star_adaptive_dwa_planner import ThetaStarAdaptiveDwaNode
+
+
+def controller(grid, pose=(1., 1., 0.)):
+    obj = SimpleNamespace(grid_np=grid, costmap=SimpleNamespace(info=SimpleNamespace(resolution=.05)),
+        rover_world=pose, speed_limit=.56, max_hw_speed=.62, max_hw_omega=1.55,
+        actual_vx=0., actual_wz=0., max_lin_accel=1.6, max_ang_accel=3.6, dt_ctrl=.08,
+        _last_cmd=(0.,0.), _escape_until_ns=0, _escape_cooldown_ns=0,
+        _escape_vw=(0.,0.), rover_pitch=0., torque_profile='HIGH_SPEED_CRUISE',
+        sharp_min_fl=.8, sharp_min_fr=.8, crater_max_cl=.22, crater_max_cr=.22,
+        get_clock=lambda: SimpleNamespace(now=lambda:SimpleNamespace(nanoseconds=10_000_000_000)))
+    for name in ('_point_cost','_sample_grid_batch','_motion_safe','_ramp_cmd','_adaptive_dwa','_rear_clear','_pivot_clear'):
+        setattr(obj,name,MethodType(getattr(ThetaStarAdaptiveDwaNode,name),obj))
+    return obj
+
+
+class ProductionSafetyTests(unittest.TestCase):
+    def test_unknown_map_and_source_timestamp(self):
+        shape=(100,180)
+        captured=[]
+        obj=SimpleNamespace(RES_M=.05,ny=100,nx=180,enforce_bounds=True,_wall_cells=10,
+            _k_hard=cv2.getStructuringElement(cv2.MORPH_ELLIPSE,(21,21)),
+            _k_crater=cv2.getStructuringElement(cv2.MORPH_ELLIPSE,(25,25)),
+            ema_z=np.zeros(shape,np.float32),log_odds=np.zeros(shape,np.float32),
+            plane_slope=np.zeros(shape,np.float32),hit_count=np.zeros(shape,np.int32),
+            observed=np.zeros(shape,bool),last_cloud_stamp=Time(sec=7),
+            terrain_pub=SimpleNamespace(publish=captured.append))
+        msg=ObstacleGapMapperNode._build_inflated_costmap(obj,[],np.zeros(shape,np.uint8))
+        self.assertEqual(msg.data[50*180+90],-1)
+        self.assertEqual(msg.header.stamp.sec,7)
+        # A smooth inclined plane remains a slope after local ground subtraction.
+        obj.observed[:]=True;obj.plane_slope[:]=.3
+        ObstacleGapMapperNode._build_inflated_costmap(obj,[],np.zeros(shape,np.uint8))
+        layers=np.frombuffer(captured[-1].data,np.uint8).reshape(4,*shape)
+        self.assertEqual(layers[2,50,90],30)
+
+    def test_depth_rays_clear_forward_free_space(self):
+        shape = (100, 180)
+        log_odds = np.zeros(shape, np.float32)
+        log_odds[40, 30] = 3.0   # stale ghost directly ahead
+        log_odds[40, 40] = 3.0   # genuine obstacle at the ray endpoint
+        obj = SimpleNamespace(RES_M=.05, nx=180, ny=100, max_scan_range=4.5,
+                              observed=np.zeros(shape, bool), log_odds=log_odds,
+                              hit_count=np.ones(shape, np.int32))
+        ObstacleGapMapperNode._mark_free_rays(
+            obj, 1.0, 2.0, 0.0, np.array([2.0], np.float32), np.array([2.0], np.float32))
+        self.assertTrue(obj.observed[40, 30])   # (1.5, 2.0) lies between camera and return
+        self.assertFalse(obj.observed[40, 40])  # obstacle endpoint must stay unknown/occupied
+        self.assertLess(log_odds[40, 30], 3.0)  # observed-free space must decay stale evidence
+        self.assertEqual(log_odds[40, 40], 3.0) # the return endpoint must not be cleared
+
+    def test_motion_rejects_unknown_and_checks_braking_tail(self):
+        grid=np.zeros((60,100),np.int8)
+        obj=controller(grid)
+        self.assertTrue(obj._motion_safe(.6,0.))
+        grid[:,34:]=-1  # x=1.70, beyond commanded hold but inside stopping sweep
+        self.assertFalse(obj._motion_safe(.6,0.))
+
+    def test_recovery_rechecked_against_new_obstacle(self):
+        grid=np.zeros((60,100),np.int8)
+        obj=controller(grid)
+        obj._escape_until_ns=11_000_000_000
+        obj._escape_vw=(-.18,1.35)
+        grid[20,17:23]=100
+        cmd=obj._adaptive_dwa((3.,1.))
+        self.assertEqual((cmd.linear.x,cmd.angular.z),(0.,0.))
+
+    def test_clear_return_controller_reaches_berm(self):
+        grid=np.zeros((100,180),np.int8)
+        start=(7.7,3.8);goal=(1.,.75)
+        path=plan_route(grid,.05,start,goal)
+        obj=controller(grid,(*start, math.atan2(goal[1]-start[1],goal[0]-start[0])))
+        for tick in range(600):
+            x,y,yaw=obj.rover_world
+            if math.dist((x,y),goal)<.3:
+                break
+            target,_,_=ThetaStarAdaptiveDwaNode._polyline_lookahead(path,x,y,.85)
+            cmd=obj._adaptive_dwa(target)
+            obj.actual_vx,obj.actual_wz=cmd.linear.x,cmd.angular.z
+            yaw+=cmd.angular.z*.08
+            obj.rover_world=(x+cmd.linear.x*math.cos(yaw)*.08,y+cmd.linear.x*math.sin(yaw)*.08,yaw)
+        self.assertLess(math.dist(obj.rover_world[:2],goal),.3)
+        self.assertLess(tick*.08,22.)
+
+    def test_return_detours_around_inflated_obstacle(self):
+        yy,xx=np.indices((100,180))
+        radius=np.hypot((xx+.5)*.05-4.4,(yy+.5)*.05-2.3)
+        grid=np.clip((1.08-radius)/.32,0,1)*68
+        grid[radius<.76]=100
+        grid=grid.astype(np.int8)
+        start=(7.7,3.8);goal=(1.,.75)
+        path=plan_route(grid,.05,start,goal)
+        obj=controller(grid,(*start,math.pi))
+        min_radius=10.
+        for tick in range(900):
+            x,y,yaw=obj.rover_world
+            min_radius=min(min_radius,math.hypot(x-4.4,y-2.3))
+            if math.dist((x,y),goal)<.3:
+                break
+            target,_,_=ThetaStarAdaptiveDwaNode._polyline_lookahead(path,x,y,.75)
+            cmd=obj._adaptive_dwa(target)
+            obj.actual_vx,obj.actual_wz=cmd.linear.x,cmd.angular.z
+            yaw+=cmd.angular.z*.08
+            obj.rover_world=(x+cmd.linear.x*math.cos(yaw)*.08,y+cmd.linear.x*math.sin(yaw)*.08,yaw)
+        self.assertLess(math.dist(obj.rover_world[:2],goal),.3)
+        self.assertGreater(min_radius,.76)
+        self.assertLess(tick*.08,40.)
+
+    def test_tof_alone_maps_free_space_and_obstacles(self):
+        from sensor_msgs.msg import LaserScan
+        shape = (100, 180)
+        obj = SimpleNamespace(
+            RES_M=.05, nx=180, ny=100, ARENA_W_M=9.0, ARENA_H_M=5.0,
+            max_scan_range=4.5, clear_free_space=True, enforce_bounds=True,
+            rover_world=(1.5, 2.5, 0.0), rover_pitch=0.0, rover_roll=0.0, rover_wz=0.0,
+            _pose_history=[], last_cloud_stamp=None, last_cloud_rx_s=-10.0,
+            last_tof_stamp=None, last_tof_rx_s=-10.0, camera_cal_failed=True,
+            observed=np.zeros(shape, bool), log_odds=np.zeros(shape, np.float32),
+            ema_z=np.zeros(shape, np.float32), hit_count=np.zeros(shape, np.int32),
+            get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=5_000_000_000)),
+        )
+        obj._stamp_sec = ObstacleGapMapperNode._stamp_sec
+        obj._interpolate_pose = MethodType(ObstacleGapMapperNode._interpolate_pose, obj)
+        obj._mark_free_rays = MethodType(ObstacleGapMapperNode._mark_free_rays, obj)
+
+        scan = LaserScan()
+        scan.header.stamp = Time(sec=5)
+        scan.angle_min = -0.20
+        scan.angle_max = 0.20
+        scan.angle_increment = 0.20
+        scan.range_min = 0.04
+        scan.range_max = 4.00
+        # Center ray hits obstacle at 2.0m ahead (wx=3.803, wy=2.658); side rays open (inf)
+        scan.ranges = [float("inf"), 2.0, float("inf")]
+        ObstacleGapMapperNode._on_tof(obj, scan, 0.303, +0.158, 0.140, 0.0, 4.00)
+
+        ix_hit = int((1.5 + 0.303 + 2.0) / 0.05)
+        iy_hit = int((2.5 + 0.158) / 0.05)
+        self.assertGreater(obj.log_odds[iy_hit, ix_hit], 0.5)
+        self.assertEqual(obj.hit_count[iy_hit, ix_hit], 1)
+        # Midpoint along open ray (wx ~ 3.5, wy ~ 2.658) must be marked observed free
+        self.assertTrue(obj.observed[iy_hit, int(2.8 / 0.05)])
+
+    def test_camera_failure_health_and_rear_tof_guard(self):
+        import json as _json
+        from std_msgs.msg import String as _String
+        grid = np.zeros((60, 100), np.int8)
+        obj = controller(grid)
+        obj.camera_ok = True
+        obj.tof_ok = False
+        obj._perception_mode = "INIT"
+        obj.last_health_s = None
+        obj.sensor_healthy = False
+        obj.loc_uncertainty_m = 0.5
+        obj.get_logger = lambda: SimpleNamespace(info=lambda *a: None, warn=lambda *a: None)
+        # Camera calibration failed (camera_ok=False, stereo_age_s=-1) but ToF+IMU+odom healthy -> stays healthy!
+        msg = _String(data=_json.dumps({
+            "odom_age_s": 0.05, "imu_age_s": 0.02, "stereo_age_s": -1.0,
+            "tof_age_s": 0.04, "camera_ok": False, "tof_ok": True,
+            "perception_mode": "TOF_ONLY_FALLBACK", "position_std_m": 0.12,
+        }))
+        ThetaStarAdaptiveDwaNode._on_loc_health(obj, msg)
+        self.assertTrue(obj.sensor_healthy)
+        self.assertFalse(obj.camera_ok)
+        self.assertTrue(obj.tof_ok)
+
+        # If BOTH camera and ToF fail -> unsafe (False)
+        msg_both_bad = _String(data=_json.dumps({
+            "odom_age_s": 0.05, "imu_age_s": 0.02, "stereo_age_s": -1.0,
+            "tof_age_s": -1.0, "camera_ok": False, "tof_ok": False,
+            "perception_mode": "DEGRADED", "position_std_m": 0.12,
+        }))
+        ThetaStarAdaptiveDwaNode._on_loc_health(obj, msg_both_bad)
+        self.assertFalse(obj.sensor_healthy)
+
+        # Rear ToF close obstacle blocks reversing even on clear grid
+        obj.tof_raw_rear = 0.30
+        obj.tof_min_rear = 0.30
+        self.assertFalse(obj._rear_clear(1.0, 1.0, 0.0))
+        obj.tof_raw_rear = 1.50
+        obj.tof_min_rear = 1.50
+        self.assertTrue(obj._rear_clear(1.0, 1.0, 0.0))
+
+    def test_tof_rock_detection_protected_when_camera_misses_rock(self):
+        from sensor_msgs.msg import LaserScan
+        shape = (100, 180)
+        obj = SimpleNamespace(
+            RES_M=.05, nx=180, ny=100, ARENA_W_M=9.0, ARENA_H_M=5.0,
+            max_scan_range=4.5, clear_free_space=True, enforce_bounds=True,
+            rover_world=(1.5, 2.5, 0.0), rover_pitch=0.0, rover_roll=0.0, rover_wz=0.0,
+            _pose_history=[], last_cloud_stamp=Time(sec=5), last_cloud_rx_s=5.0,
+            last_tof_stamp=None, last_tof_rx_s=-10.0, camera_cal_failed=False,
+            camera_degraded=False, _cloud_fresh=True,
+            observed=np.zeros(shape, bool), log_odds=np.zeros(shape, np.float32),
+            ema_z=np.zeros(shape, np.float32), hit_count=np.zeros(shape, np.int32),
+            last_tof_hit_s=np.full(shape, -100.0, np.float32),
+            get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=5_000_000_000)),
+        )
+        obj._stamp_sec = ObstacleGapMapperNode._stamp_sec
+        obj._interpolate_pose = MethodType(ObstacleGapMapperNode._interpolate_pose, obj)
+        obj._mark_free_rays = MethodType(ObstacleGapMapperNode._mark_free_rays, obj)
+        obj._cluster_obstacles = MethodType(ObstacleGapMapperNode._cluster_obstacles, obj)
+
+        scan = LaserScan()
+        scan.header.stamp = Time(sec=5)
+        scan.angle_min = -0.10
+        scan.angle_max = 0.10
+        scan.angle_increment = 0.10
+        scan.range_min = 0.04
+        scan.range_max = 4.00
+        scan.ranges = [2.0, 2.0, 2.0]
+        # Two consecutive ToF scans hit rock at ~3.80 m while camera is still active
+        ObstacleGapMapperNode._on_tof(obj, scan, 0.303, +0.158, 0.140, 0.0, 4.00)
+        ObstacleGapMapperNode._on_tof(obj, scan, 0.303, +0.158, 0.140, 0.0, 4.00)
+        ix_hit = int((1.5 + 0.303 + 2.0) / 0.05)
+        iy_hit = int((2.5 + 0.158) / 0.05)
+        lo_before = float(obj.log_odds[iy_hit, ix_hit])
+
+        # Camera misses the rock and casts free ray past it to 4.4 m
+        obj._mark_free_rays(1.5, 2.5, 0.0, np.array([4.4], np.float32), np.array([2.658], np.float32), source="camera")
+        self.assertEqual(float(obj.log_odds[iy_hit, ix_hit]), lo_before)
+        clusters, obs_bin = obj._cluster_obstacles()
+        self.assertGreater(int(obs_bin[iy_hit, ix_hit]), 0)
+        self.assertTrue(any(math.hypot(c["x"] - 3.803, c["y"] - 2.658) < 0.35 for c in clusters))
+
+    def test_camera_degraded_triggers_tof_fallback_mode(self):
+        import json as _json
+        from std_msgs.msg import String as _String
+        from state_estimator import StateEstimatorNode
+        published = []
+        est = SimpleNamespace(
+            use_gt=False, x=1.0, y=3.25, yaw=0.0, vx=0.0, wz=0.0,
+            filter=SimpleNamespace(P=np.eye(3) * 0.01),
+            aruco_locked=False, slip_ratio=0.0, is_calibrated=True, vo_updates=0,
+            _bias_calibrated=True, _health_tick=4, odom_pose=None,
+            last_odom_rx_t=5.0, last_imu_rx_t=5.0, last_stereo_rx_t=4.9, last_tof_rx_t=5.0,
+            camera_cal_failed=False, camera_degraded=False,
+            get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(to_msg=lambda: Time(sec=5))),
+            odom_pub=SimpleNamespace(publish=lambda m: None),
+            aruco_lock_pub=SimpleNamespace(publish=lambda m: None),
+            slip_pub=SimpleNamespace(publish=lambda m: None),
+            health_pub=SimpleNamespace(publish=lambda m: published.append(_json.loads(m.data))),
+            tf_broadcaster=SimpleNamespace(sendTransform=lambda t: None),
+        )
+        StateEstimatorNode._on_stereo_status(est, _String(data=_json.dumps({"calibration_failed": False, "camera_degraded": True})))
+        StateEstimatorNode._publish_state(est)
+        self.assertEqual(len(published), 1)
+        self.assertFalse(published[0]["camera_ok"])
+        self.assertTrue(published[0]["tof_ok"])
+        self.assertEqual(published[0]["perception_mode"], "TOF_ONLY_FALLBACK")
+
+    def test_pre_entry_dump_align_and_reverse_entry(self):
+        grid = np.zeros((100, 180), np.int8)
+        # Stage outside Construction Zone (x=2.48, y=0.75), facing West (yaw=pi)
+        obj = controller(grid, pose=(2.48, 0.75, math.pi))
+        obj.tof_raw_rear = 2.0
+        obj.tof_min_rear = 2.0
+        obj.tof_min_left = 2.0
+        obj.tof_min_right = 2.0
+        obj._pre_entry_align_cmd = MethodType(ThetaStarAdaptiveDwaNode._pre_entry_align_cmd, obj)
+        obj._reverse_dump_entry_cmd = MethodType(ThetaStarAdaptiveDwaNode._reverse_dump_entry_cmd, obj)
+
+        # Phase 1: Align yaw -> 0.0 BEFORE crossing x <= 2.00
+        for _ in range(120):
+            cmd = obj._pre_entry_align_cmd((2.48, 0.75), 0.0)
+            obj.actual_vx, obj.actual_wz = cmd.linear.x, cmd.angular.z
+            x, y, yaw = obj.rover_world
+            yaw = math.atan2(math.sin(yaw + cmd.angular.z * 0.08), math.cos(yaw + cmd.angular.z * 0.08))
+            obj.rover_world = (x + cmd.linear.x * math.cos(yaw) * 0.08, y + cmd.linear.x * math.sin(yaw) * 0.08, yaw)
+            self.assertGreater(obj.rover_world[0], 2.00)
+            if abs(obj.rover_world[2]) < 0.05:
+                break
+        self.assertLess(abs(obj.rover_world[2]), 0.06)
+
+        # Phase 2: Back straight into Construction Zone so rear hopper lands on berm (1.00, 0.75)
+        stop_xy = (1.38, 0.75)
+        for _ in range(150):
+            cmd = obj._reverse_dump_entry_cmd(stop_xy, 0.0)
+            obj.actual_vx, obj.actual_wz = cmd.linear.x, cmd.angular.z
+            x, y, yaw = obj.rover_world
+            yaw = math.atan2(math.sin(yaw + cmd.angular.z * 0.08), math.cos(yaw + cmd.angular.z * 0.08))
+            obj.rover_world = (x + cmd.linear.x * math.cos(yaw) * 0.08, y + cmd.linear.x * math.sin(yaw) * 0.08, yaw)
+            if math.hypot(stop_xy[0] - obj.rover_world[0], stop_xy[1] - obj.rover_world[1]) <= 0.10:
+                break
+        hopper_x = obj.rover_world[0] - 0.38 * math.cos(obj.rover_world[2])
+        hopper_y = obj.rover_world[1] - 0.38 * math.sin(obj.rover_world[2])
+        self.assertLessEqual(obj.rover_world[0], 2.00)
+        self.assertLess(math.hypot(hopper_x - 1.00, hopper_y - 0.75), 0.12)
+
+
+class ScenarioTests(unittest.TestCase):
+    def test_loaded_scenario_mass_and_resources(self):
+        import tempfile
+        import xml.etree.ElementTree as ET
+        from simulation_scenarios import prepare_world
+        source=pathlib.Path(__file__).resolve().parents[1]/'worlds/arena.sdf'
+        with tempfile.TemporaryDirectory() as d:
+            out=prepare_world(source,pathlib.Path(d)/'loaded.sdf',16,.65)
+            root=ET.parse(out).getroot()
+            inertia=root.find(".//model[@name='caterpillar_rover']/link[@name='base_link']/inertial")
+            self.assertAlmostEqual(float(inertia.find('mass').text),34.5)
+            self.assertLess(float(inertia.find('pose').text.split()[0]),0)
+            for uri in root.findall('.//uri'):
+                if '://' not in uri.text:
+                    self.assertTrue(pathlib.Path(uri.text).exists(),uri.text)
+            self.assertAlmostEqual(float(root.find('.//surface/friction/ode/mu').text),.82*.65)
+
+    def test_invalid_scenarios_rejected(self):
+        from simulation_scenarios import prepare_world
+        for payload,friction in ((-1,1),(16,0),(float('nan'),1)):
+            with self.assertRaises(ValueError):
+                prepare_world('missing','unused',payload,friction)
+
+if __name__ == '__main__':
+    unittest.main()

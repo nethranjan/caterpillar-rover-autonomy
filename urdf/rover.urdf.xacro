@@ -128,20 +128,45 @@
       <geometry><box size="${deck_length} ${deck_width} ${deck_thickness}"/></geometry>
     </collision>
 
-    <!-- 50mm Side & Rear Enclosure Walls -->
+    <!-- 50mm Side & Rear Enclosure Walls (14 cm clearance bay with ToF apertures) -->
     <visual>
-      <origin xyz="0 0.205 0.1495" rpy="0 0 0"/>
-      <geometry><box size="0.610 0.004 0.050"/></geometry>
+      <origin xyz="0.1625 0.205 0.1495" rpy="0 0 0"/>
+      <geometry><box size="0.285 0.004 0.050"/></geometry>
       <material name="acrylic_wall"/>
     </visual>
     <visual>
-      <origin xyz="0 -0.205 0.1495" rpy="0 0 0"/>
-      <geometry><box size="0.610 0.004 0.050"/></geometry>
+      <origin xyz="-0.1625 0.205 0.1495" rpy="0 0 0"/>
+      <geometry><box size="0.285 0.004 0.050"/></geometry>
       <material name="acrylic_wall"/>
     </visual>
     <visual>
-      <origin xyz="-0.305 0 0.1495" rpy="0 0 0"/>
-      <geometry><box size="0.004 0.408 0.050"/></geometry>
+      <origin xyz="0.1625 -0.205 0.1495" rpy="0 0 0"/>
+      <geometry><box size="0.285 0.004 0.050"/></geometry>
+      <material name="acrylic_wall"/>
+    </visual>
+    <visual>
+      <origin xyz="-0.1625 -0.205 0.1495" rpy="0 0 0"/>
+      <geometry><box size="0.285 0.004 0.050"/></geometry>
+      <material name="acrylic_wall"/>
+    </visual>
+    <visual>
+      <origin xyz="-0.305 0.112 0.1495" rpy="0 0 0"/>
+      <geometry><box size="0.004 0.184 0.050"/></geometry>
+      <material name="acrylic_wall"/>
+    </visual>
+    <visual>
+      <origin xyz="-0.305 -0.112 0.1495" rpy="0 0 0"/>
+      <geometry><box size="0.004 0.184 0.050"/></geometry>
+      <material name="acrylic_wall"/>
+    </visual>
+    <visual>
+      <origin xyz="0.305 0.190 0.1495" rpy="0 0 0"/>
+      <geometry><box size="0.004 0.030 0.050"/></geometry>
+      <material name="acrylic_wall"/>
+    </visual>
+    <visual>
+      <origin xyz="0.305 -0.190 0.1495" rpy="0 0 0"/>
+      <geometry><box size="0.004 0.030 0.050"/></geometry>
       <material name="acrylic_wall"/>
     </visual>
 
@@ -399,7 +424,29 @@
   <xacro:sharp_ir_link name="sharp_cl" x="0.320" y="0.135"  z="0.115" pitch="0.55"/>
   <xacro:sharp_ir_link name="sharp_cr" x="0.320" y="-0.135" z="0.115" pitch="0.55"/>
 
-  <!-- IMU Link (Accelerometer + Gyroscope only, no compass per competition rules) -->
+  <!-- 5x Laser ToF Ranging Sensors (2x Front 4m VL53L1X + 2x Centre Side 2m VL53L0X + 1x Rear 2m VL53L0X) -->
+  <xacro:macro name="tof_sensor_link" params="name x y z yaw">
+    <link name="${name}_link">
+      <visual>
+        <geometry><box size="0.010 0.022 0.014"/></geometry>
+        <material name="sensor_dark"/>
+      </visual>
+      <xacro:box_inertia m="0.01" x="0.010" y="0.022" z="0.014"/>
+    </link>
+    <joint name="${name}_joint" type="fixed">
+      <parent link="base_link"/>
+      <child link="${name}_link"/>
+      <origin xyz="${x} ${y} ${z}" rpy="0 0 ${yaw}"/>
+    </joint>
+  </xacro:macro>
+
+  <xacro:tof_sensor_link name="tof_fl"    x="0.303"  y="0.158"  z="0.140" yaw="0.0"/>
+  <xacro:tof_sensor_link name="tof_fr"    x="0.303"  y="-0.158" z="0.140" yaw="0.0"/>
+  <xacro:tof_sensor_link name="tof_left"  x="0.000"  y="0.200"  z="0.140" yaw="1.5708"/>
+  <xacro:tof_sensor_link name="tof_right" x="0.000"  y="-0.200" z="0.140" yaw="-1.5708"/>
+  <xacro:tof_sensor_link name="tof_rear"  x="-0.300" y="0.000"  z="0.134" yaw="3.14159"/>
+
+  <!-- MPU-6050 IMU Link (3-Axis Accelerometer + Gyroscope only, no compass per competition rules) -->
   <link name="imu_link">
     <visual>
       <geometry><box size="0.030 0.030 0.012"/></geometry>

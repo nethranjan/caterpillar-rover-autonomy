@@ -105,6 +105,13 @@ class ArduinoHardwareBridgeNode(Node):
             "cl": self.create_publisher(LaserScan, "sharp_ir/crater_left", 10),
             "cr": self.create_publisher(LaserScan, "sharp_ir/crater_right", 10),
         }
+        self.tof_pubs = {
+            "fl": (self.create_publisher(LaserScan, "tof/front_left", 10), "tof_fl_link", 0.04, 4.00, 0.2356),
+            "fr": (self.create_publisher(LaserScan, "tof/front_right", 10), "tof_fr_link", 0.04, 4.00, 0.2356),
+            "left": (self.create_publisher(LaserScan, "tof/left", 10), "tof_left_link", 0.03, 2.00, 0.218),
+            "right": (self.create_publisher(LaserScan, "tof/right", 10), "tof_right_link", 0.03, 2.00, 0.218),
+            "rear": (self.create_publisher(LaserScan, "tof/rear", 10), "tof_rear_link", 0.03, 2.00, 0.218),
+        }
 
         self.create_timer(0.04, self._io_tick)  # 25 Hz UART loop
 
@@ -161,6 +168,22 @@ class ArduinoHardwareBridgeNode(Node):
         sc.ranges = [float(max(0.10, min(0.80, dist_m)))]
         self.ir_pubs[key].publish(sc)
 
+    def _pub_tof(self, key: str, dist_m: float, stamp) -> None:
+        if not math.isfinite(dist_m) or dist_m <= 0.0:
+            return
+        pub, fid, r_min, r_max, half_fov = self.tof_pubs[key]
+        sc = LaserScan()
+        sc.header.stamp = stamp
+        sc.header.frame_id = fid
+        sc.angle_min = -half_fov
+        sc.angle_max = half_fov
+        sc.angle_increment = 2.0 * half_fov
+        sc.range_min = r_min
+        sc.range_max = r_max
+        val = float("inf") if dist_m >= r_max else max(r_min, float(dist_m))
+        sc.ranges = [val]
+        pub.publish(sc)
+
     def _io_tick(self) -> None:
         now_ns = self.get_clock().now().nanoseconds
         cmd_stale = (now_ns - self.last_cmd_ns) * 1e-9 > self.cmd_timeout
@@ -186,7 +209,7 @@ class ArduinoHardwareBridgeNode(Node):
                 )
 
         if cmd_stale or not serial_healthy:
-            pkt = f"CMD,0.000,0.000,{self.conveyor_duty:.2f},{int(self.dump_open)},{self.conveyor_angle:.2f}\n"
+            pkt = "CMD,0.000,0.000,0.00,0,0.00\n"
         elif self.active_cmd_mode == "WCMD":
             pkt = f"WCMD,{self.wheel_cmd[0]:.3f},{self.wheel_cmd[1]:.3f},{self.wheel_cmd[2]:.3f},{self.wheel_cmd[3]:.3f}\n"
         elif self.active_cmd_mode == "PWM":
@@ -202,6 +225,10 @@ class ArduinoHardwareBridgeNode(Node):
                     self._parse_encoders(line, now_ns)
                 elif line.startswith("TEL,"):
                     self._parse_telemetry(line, now_ns)
+                elif line.startswith("TOF,"):
+                    self._parse_tof(line, now_ns)
+                elif line.startswith("IMU,"):
+                    self._parse_imu(line, now_ns)
         except Exception as exc:
             serial_healthy = False
             es = Bool()
@@ -236,6 +263,71 @@ class ArduinoHardwareBridgeNode(Node):
         es = Bool()
         es.data = estop
         self.estop_pub.publish(es)
+
+        if self.publish_odom and (self.last_tel_ns is None or (now_ns - self.last_tel_ns) > 200_000_000):
+            if self.last_enc_ns is not None and len(parts) >= 11:
+                try:
+                    dt_ms = float(parts[1])
+                    dt = max(0.0, min(0.5, dt_ms * 1e-3))
+                    v_l = 0.5 * (v_fl + v_rl)
+                    v_r = 0.5 * (v_fr + v_rr)
+                    v_enc = 0.5 * (v_l + v_r)
+                    w_enc = (v_r - v_l) / 0.570
+                    if dt > 0.0:
+                        self.yaw = math.atan2(math.sin(self.yaw + w_enc * dt), math.cos(self.yaw + w_enc * dt))
+                        self.x += v_enc * math.cos(self.yaw) * dt
+                        self.y += v_enc * math.sin(self.yaw) * dt
+                    stamp = self.get_clock().now().to_msg()
+                    odom = Odometry()
+                    odom.header.stamp = stamp
+                    odom.header.frame_id = "odom"
+                    odom.child_frame_id = "base_footprint"
+                    odom.pose.pose.position.x = self.x
+                    odom.pose.pose.position.y = self.y
+                    odom.pose.pose.orientation.z = math.sin(0.5 * self.yaw)
+                    odom.pose.pose.orientation.w = math.cos(0.5 * self.yaw)
+                    odom.twist.twist.linear.x = v_enc
+                    odom.twist.twist.angular.z = w_enc
+                    self.odom_pub.publish(odom)
+                except ValueError:
+                    pass
+
+    def _parse_imu(self, line: str, now_ns: int) -> None:
+        parts = line.split(",")
+        if len(parts) < 7:
+            return
+        try:
+            ax, ay, az = float(parts[1]), float(parts[2]), float(parts[3])
+            gx, gy, gz = float(parts[4]), float(parts[5]), float(parts[6])
+        except ValueError:
+            return
+        if not all(math.isfinite(v) for v in (ax, ay, az, gx, gy, gz)):
+            return
+        self.last_tel_ns = now_ns
+        imu = Imu()
+        imu.header.stamp = self.get_clock().now().to_msg()
+        imu.header.frame_id = "imu_link"
+        imu.linear_acceleration.x = ax
+        imu.linear_acceleration.y = ay
+        imu.linear_acceleration.z = az
+        imu.angular_velocity.x = gx
+        imu.angular_velocity.y = gy
+        imu.angular_velocity.z = gz
+        imu.orientation_covariance[0] = -1.0
+        self.imu_pub.publish(imu)
+
+    def _parse_tof(self, line: str, now_ns: int) -> None:
+        parts = line.split(",")
+        if len(parts) < 6:
+            return
+        try:
+            vals = [float(parts[i]) for i in range(1, 6)]
+        except ValueError:
+            return
+        self.last_tel_ns = now_ns
+        stamp = self.get_clock().now().to_msg()
+        for key, dist_m in zip(("fl", "fr", "left", "right", "rear"), vals):
+            self._pub_tof(key, dist_m, stamp)
 
     def _parse_telemetry(self, line: str, now_ns: int) -> None:
         parts = line.split(",")
@@ -276,37 +368,84 @@ class ArduinoHardwareBridgeNode(Node):
             self.odom_pub.publish(odom)
 
         if self.publish_legacy_sensors:
-            imu = Imu()
-            imu.header.stamp = stamp
-            imu.header.frame_id = "imu_link"
-            imu.linear_acceleration.x = ax
-            imu.linear_acceleration.y = ay
-            imu.linear_acceleration.z = az
-            imu.angular_velocity.x = gx
-            imu.angular_velocity.y = gy
-            imu.angular_velocity.z = gz
-            roll = math.atan2(ay, math.sqrt(ax * ax + az * az))
-            pitch = math.atan2(-ax, math.sqrt(ay * ay + az * az))
-            cr, sr = math.cos(roll * 0.5), math.sin(roll * 0.5)
-            cp, sp = math.cos(pitch * 0.5), math.sin(pitch * 0.5)
-            imu.orientation.w = cr * cp
-            imu.orientation.x = sr * cp
-            imu.orientation.y = cr * sp
-            imu.orientation.z = -sr * sp
-            self.imu_pub.publish(imu)
+            if all(math.isfinite(v) for v in (ax, ay, az, gx, gy, gz)):
+                imu = Imu()
+                imu.header.stamp = stamp
+                imu.header.frame_id = "imu_link"
+                imu.linear_acceleration.x = ax
+                imu.linear_acceleration.y = ay
+                imu.linear_acceleration.z = az
+                imu.angular_velocity.x = gx
+                imu.angular_velocity.y = gy
+                imu.angular_velocity.z = gz
+                # Raw accelerometer/gyro has no fused orientation. Let the estimator fuse it.
+                imu.orientation_covariance[0] = -1.0
+                self.imu_pub.publish(imu)
 
-            self._pub_ir("fl", ir_fl, stamp)
-            self._pub_ir("fr", ir_fr, stamp)
-            self._pub_ir("cl", ir_cl, stamp)
-            self._pub_ir("cr", ir_cr, stamp)
+            for ir_key, ir_val in (("fl", ir_fl), ("fr", ir_fr), ("cl", ir_cl), ("cr", ir_cr)):
+                if math.isfinite(ir_val):
+                    self._pub_ir(ir_key, ir_val, stamp)
 
-            pw = String()
-            pw.data = f'{{"voltage_v":{volts:.2f},"current_a":{amps:.2f},"power_w":{volts*amps:.1f}}}'
-            self.power_pub.publish(pw)
+            if math.isfinite(volts) and math.isfinite(amps):
+                pw = String()
+                pw.data = f'{{"voltage_v":{volts:.2f},"current_a":{amps:.2f},"power_w":{volts*amps:.1f}}}'
+                self.power_pub.publish(pw)
 
         es = Bool()
         es.data = estop
         self.estop_pub.publish(es)
+
+        if self.publish_odom and (self.last_tel_ns is None or (now_ns - self.last_tel_ns) > 200_000_000):
+            if self.last_enc_ns is not None and len(parts) >= 11:
+                try:
+                    dt_ms = float(parts[1])
+                    dt = max(0.0, min(0.5, dt_ms * 1e-3))
+                    v_l = 0.5 * (v_fl + v_rl)
+                    v_r = 0.5 * (v_fr + v_rr)
+                    v_enc = 0.5 * (v_l + v_r)
+                    w_enc = (v_r - v_l) / 0.570
+                    if dt > 0.0:
+                        self.yaw = math.atan2(math.sin(self.yaw + w_enc * dt), math.cos(self.yaw + w_enc * dt))
+                        self.x += v_enc * math.cos(self.yaw) * dt
+                        self.y += v_enc * math.sin(self.yaw) * dt
+                    stamp = self.get_clock().now().to_msg()
+                    odom = Odometry()
+                    odom.header.stamp = stamp
+                    odom.header.frame_id = "odom"
+                    odom.child_frame_id = "base_footprint"
+                    odom.pose.pose.position.x = self.x
+                    odom.pose.pose.position.y = self.y
+                    odom.pose.pose.orientation.z = math.sin(0.5 * self.yaw)
+                    odom.pose.pose.orientation.w = math.cos(0.5 * self.yaw)
+                    odom.twist.twist.linear.x = v_enc
+                    odom.twist.twist.angular.z = w_enc
+                    self.odom_pub.publish(odom)
+                except ValueError:
+                    pass
+
+    def _parse_imu(self, line: str, now_ns: int) -> None:
+        parts = line.split(",")
+        if len(parts) < 7:
+            return
+        try:
+            ax, ay, az = float(parts[1]), float(parts[2]), float(parts[3])
+            gx, gy, gz = float(parts[4]), float(parts[5]), float(parts[6])
+        except ValueError:
+            return
+        if not all(math.isfinite(v) for v in (ax, ay, az, gx, gy, gz)):
+            return
+        self.last_tel_ns = now_ns
+        imu = Imu()
+        imu.header.stamp = self.get_clock().now().to_msg()
+        imu.header.frame_id = "imu_link"
+        imu.linear_acceleration.x = ax
+        imu.linear_acceleration.y = ay
+        imu.linear_acceleration.z = az
+        imu.angular_velocity.x = gx
+        imu.angular_velocity.y = gy
+        imu.angular_velocity.z = gz
+        imu.orientation_covariance[0] = -1.0
+        self.imu_pub.publish(imu)
 
     def destroy_node(self) -> None:
         if self.ser is not None:

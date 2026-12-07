@@ -37,8 +37,11 @@ class Ov9281StereoDriverNode(Node):
         self.declare_parameter("right_device", "/dev/video2")
         self.declare_parameter("width", 1280)
         self.declare_parameter("height", 720)
-        self.declare_parameter("fps", 15)
+        self.declare_parameter("fps", 10)
         self.declare_parameter("calibration_file", "")
+        self.declare_parameter("hardware_sync_verified", False)
+        self.declare_parameter("allow_unsynchronized_test", False)
+        self.declare_parameter("allow_tof_fallback", True)
 
         self.left_dev = str(self.get_parameter("left_device").value)
         self.right_dev = str(self.get_parameter("right_device").value)
@@ -46,10 +49,33 @@ class Ov9281StereoDriverNode(Node):
         self.height = int(self.get_parameter("height").value)
         self.fps = int(self.get_parameter("fps").value)
         self.calib_file = str(self.get_parameter("calibration_file").value)
+        self.allow_tof_fallback = bool(self.get_parameter("allow_tof_fallback").value)
+
+        self.camera_ready = True
+        if not self.get_parameter("hardware_sync_verified").value and not self.get_parameter("allow_unsynchronized_test").value:
+            msg = "Stereo capture requires verified hardware synchronization. For stationary bench testing only, set allow_unsynchronized_test:=true."
+            if not self.allow_tof_fallback:
+                raise RuntimeError(msg)
+            self.get_logger().warn(f"{msg} Staying in ToF-only fallback standby.")
+            self.camera_ready = False
+        try:
+            with open(self.calib_file) as f:
+                calibration = yaml.safe_load(f)
+            if not calibration or not calibration.get("is_calibrated", False):
+                msg = "Physical cameras require measured stereo calibration"
+                if not self.allow_tof_fallback:
+                    raise RuntimeError(msg)
+                self.get_logger().warn(f"{msg}; engaging ToF-only fallback standby.")
+                self.camera_ready = False
+        except Exception as exc:
+            if not self.allow_tof_fallback:
+                raise
+            self.get_logger().warn(f"Stereo calibration unavailable ({exc}); engaging ToF-only fallback standby.")
+            self.camera_ready = False
 
         self.bridge = CvBridge()
-        self.cap_l = self._open_cam(self.left_dev)
-        self.cap_r = self._open_cam(self.right_dev)
+        self.cap_l = self._open_cam(self.left_dev) if self.camera_ready else None
+        self.cap_r = self._open_cam(self.right_dev) if self.camera_ready else None
 
         self.info_l_template, self.info_r_template = self._build_camera_infos()
 
@@ -109,9 +135,13 @@ class Ov9281StereoDriverNode(Node):
     def _capture_step(self) -> None:
         if self.cap_l is None or self.cap_r is None:
             return
-        # Simultaneous hardware grab reduces left/right motion skew
-        if not (self.cap_l.grab() and self.cap_r.grab()):
+        # Completion timestamps are not exposure timestamps; hardware sync is verified separately.
+        if not self.cap_l.grab():
             return
+        stamp_l = self.get_clock().now().to_msg()
+        if not self.cap_r.grab():
+            return
+        stamp_r = self.get_clock().now().to_msg()
         ok_l, frame_l = self.cap_l.retrieve()
         ok_r, frame_r = self.cap_r.retrieve()
         if not (ok_l and ok_r):
@@ -120,16 +150,15 @@ class Ov9281StereoDriverNode(Node):
         gray_l = cv2.cvtColor(frame_l, cv2.COLOR_BGR2GRAY) if frame_l.ndim == 3 else frame_l
         gray_r = cv2.cvtColor(frame_r, cv2.COLOR_BGR2GRAY) if frame_r.ndim == 3 else frame_r
 
-        stamp = self.get_clock().now().to_msg()
         msg_l = self.bridge.cv2_to_imgmsg(gray_l, encoding="mono8")
-        msg_l.header.stamp = stamp
+        msg_l.header.stamp = stamp_l
         msg_l.header.frame_id = "stereo_left_link"
         msg_r = self.bridge.cv2_to_imgmsg(gray_r, encoding="mono8")
-        msg_r.header.stamp = stamp
+        msg_r.header.stamp = stamp_r
         msg_r.header.frame_id = "stereo_right_link"
 
-        self.info_l_template.header.stamp = stamp
-        self.info_r_template.header.stamp = stamp
+        self.info_l_template.header.stamp = stamp_l
+        self.info_r_template.header.stamp = stamp_r
 
         self.pub_img_l.publish(msg_l)
         self.pub_img_r.publish(msg_r)
