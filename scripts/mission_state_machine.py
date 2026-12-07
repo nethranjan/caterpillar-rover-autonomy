@@ -27,7 +27,7 @@ try:
 except ImportError:
     RCLError = RuntimeError
 from sensor_msgs.msg import PointCloud2
-from std_msgs.msg import Bool, Float32, String
+from std_msgs.msg import Bool, Float32, Float64, String
 from visualization_msgs.msg import Marker, MarkerArray
 
 
@@ -49,10 +49,12 @@ class MissionStateMachineNode(Node):
         self.declare_parameter("berm_rel_y_m", 4.25)
         self.declare_parameter("deadline_sec", 600.0)
         self.declare_parameter("max_cycles", 2)
+        self.declare_parameter("dig_duration_sec", 60.0)
+        self.declare_parameter("max_conveyor_tilt_deg", 45.0)
         self.declare_parameter("dump_duration_sec", 15.0)
         self.declare_parameter("berm_align_tol_m", 0.12)
         self.declare_parameter("scan_for_aruco_lock", False)
-        self.declare_parameter("enable_route_memory", False)
+        self.declare_parameter("enable_route_memory", True)
 
         self.spawn_x = float(self.get_parameter("spawn_world_x").value)
         self.spawn_y = float(self.get_parameter("spawn_world_y").value)
@@ -62,6 +64,8 @@ class MissionStateMachineNode(Node):
         self.berm_y = self.arena_w - float(self.get_parameter("berm_rel_y_m").value)
         self.deadline_sec = float(self.get_parameter("deadline_sec").value)
         self.max_cycles = int(self.get_parameter("max_cycles").value)
+        self.dig_duration_sec = float(self.get_parameter("dig_duration_sec").value)
+        self.max_conveyor_tilt_deg = max(1.0, min(45.0, float(self.get_parameter("max_conveyor_tilt_deg").value)))
         self.dump_duration_sec = float(self.get_parameter("dump_duration_sec").value)
         self.berm_align_tol_m = float(self.get_parameter("berm_align_tol_m").value)
         self.scan_for_aruco_lock = bool(self.get_parameter("scan_for_aruco_lock").value)
@@ -92,7 +96,12 @@ class MissionStateMachineNode(Node):
         self.mission_t0_ns: Optional[int] = None
         self.berm_deposits = 0
         self.dig_stage = 0
+        self.dig_leg_t0_ns: Optional[int] = None
         self.dig_prev_xy: Optional[Tuple[float, float]] = None
+        self._dig_leg_start_xy: Tuple[float, float] = self.rover_xy
+        self._dig_bog_until_s: float = -10.0
+        self._rev_best_dist: float = 1e9
+        self._rev_progress_s: float = 0.0
         self.trench_len_m = 0.0
         self.hopper_fill_pct = 0.0
         self.total_sand_kg = 0.0
@@ -107,6 +116,7 @@ class MissionStateMachineNode(Node):
         self._stage_xy: Optional[Tuple[float, float]] = None
         self._dump_yaw: float = 0.0
         self._dump_stop_xy: Tuple[float, float] = (min(1.82, self.berm_x + 0.38), max(0.62, self.berm_y))
+        self._cycle1_return_entry_xy: Optional[Tuple[float, float]] = None
 
         # Stuck detection watchdog
         self._progress_xy: Tuple[float, float] = self.rover_xy
@@ -134,6 +144,7 @@ class MissionStateMachineNode(Node):
         self.telemetry_pub = self.create_publisher(String, "mission/telemetry", 5)
         self.conveyor_pub = self.create_publisher(Float32, "actuator/conveyor_cmd", 10)
         self.conveyor_angle_pub = self.create_publisher(Float32, "actuator/conveyor_angle_cmd", 10)
+        self.conveyor_pos_pub = self.create_publisher(Float64, "conveyor/pos_cmd", 10)
         self.dump_pub = self.create_publisher(Bool, "actuator/hopper_dump", 10)
         self.zone_pub = self.create_publisher(MarkerArray, "arena/zone_markers", 5)
 
@@ -200,12 +211,13 @@ class MissionStateMachineNode(Node):
         goal_xy: Optional[Tuple[float, float]] = None,
         approach: Optional[dict] = None,
     ) -> None:
+        reuse_allowed = bool(self.enable_route_memory and self.cycle >= 2)
         payload = {
             "event": event,
             "segment_type": segment_type,
             "payload_state": payload_state,
             "cycle": self.cycle,
-            "reuse_allowed": bool(self.enable_route_memory),
+            "reuse_allowed": reuse_allowed,
         }
         if goal_xy is not None:
             payload["goal_xy"] = [round(float(goal_xy[0]), 3), round(float(goal_xy[1]), 3)]
@@ -218,7 +230,7 @@ class MissionStateMachineNode(Node):
         msg.data = json.dumps(payload)
         self.route_seg_pub.publish(msg)
         if event == "start":
-            self.route_memory_state = "ROUTE_LOADING" if self.enable_route_memory else "FIRST_CYCLE_ROUTE_RECORDING"
+            self.route_memory_state = "ROUTE_LOADING" if reuse_allowed else "FIRST_CYCLE_ROUTE_RECORDING"
         elif event == "complete":
             self.route_memory_state = "ROUTE_SAVING"
         elif event == "abort":
@@ -248,7 +260,10 @@ class MissionStateMachineNode(Node):
     def _on_costmap(self, msg: OccupancyGrid) -> None:
         self.costmap_frames += 1
         self.costmap_res = msg.info.resolution
-        self.costmap_np = np.array(msg.data, dtype=np.int8).reshape(msg.info.height, msg.info.width)
+        try:
+            self.costmap_np = np.frombuffer(msg.data, dtype=np.int8).reshape(msg.info.height, msg.info.width)
+        except (TypeError, BufferError, ValueError):
+            self.costmap_np = np.array(msg.data, dtype=np.int8).reshape(msg.info.height, msg.info.width)
         self.last_costmap_s = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
 
     def _safe_goal(self, gx: float, gy: float) -> Tuple[float, float]:
@@ -268,41 +283,86 @@ class MissionStateMachineNode(Node):
                         return ((nx_i + 0.5) * res, (ny_i + 0.5) * res)
         return (gx, gy)
 
-    def _line_clear_in_costmap(self, p0: Tuple[float, float], p1: Tuple[float, float]) -> bool:
+    def _line_max_cost(self, p0: Tuple[float, float], p1: Tuple[float, float]) -> int:
         if self.costmap_np is None:
-            return True
+            return 0
         h, w = self.costmap_np.shape
         res = self.costmap_res
         dist = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
         steps = max(2, int(math.ceil(dist / max(0.05, res))))
+        max_c = 0
         for k in range(steps + 1):
             t = k / steps
             x = p0[0] + t * (p1[0] - p0[0])
             y = p0[1] + t * (p1[1] - p0[1])
             ix = max(0, min(w - 1, int(x / res)))
             iy = max(0, min(h - 1, int(y / res)))
-            if int(self.costmap_np[iy, ix]) >= 95:
-                return False
-        return True
+            c = int(self.costmap_np[iy, ix])
+            if c >= 95:
+                return 100
+            if c > max_c:
+                max_c = c
+        return max_c
+
+    def _line_clear_in_costmap(self, p0: Tuple[float, float], p1: Tuple[float, float]) -> bool:
+        return self._line_max_cost(p0, p1) < 95
 
     def _compute_dump_approach(self) -> Tuple[Tuple[float, float], float, Tuple[float, float]]:
-        """Select a pre-entry staging pose outside the Construction Zone and rear-hopper dump target."""
-        cand_east = self._safe_goal(2.48, min(1.30, max(0.62, self.berm_y)))
-        east_ok = (
-            cand_east[0] > 2.08
-            and abs(cand_east[1] - self.berm_y) <= 0.45
-            and self._line_clear_in_costmap(cand_east, (self.berm_x, self.berm_y))
-        )
-        if east_ok:
-            stage_xy = cand_east
-        else:
-            cand_north = self._safe_goal(max(0.68, min(1.82, self.berm_x)), 1.98)
-            stage_xy = cand_north if cand_north[1] > 1.58 else cand_east
+        """Score exterior staging candidates outside the Construction Zone by corridor clearance & approach cost."""
+        rx, ry = self.rover_xy
+        berm = (self.berm_x, self.berm_y)
+        raw_candidates = [
+            (2.48, min(1.30, max(0.62, self.berm_y)), 0.0),
+            (2.42, min(1.38, max(0.62, self.berm_y + 0.35)), 6.0),
+            (2.42, max(0.60, min(1.30, self.berm_y - 0.30)), 6.0),
+            (2.16, 1.88, 10.0),
+            (max(0.68, min(1.82, self.berm_x)), 1.98, 12.0),
+        ]
+        best_score = 1e18
+        best_stage = None
+        for cx, cy, base_pen in raw_candidates:
+            cand = self._safe_goal(cx, cy)
+            outside = (cand[0] > 2.08) or (cand[1] > 1.58)
+            if not outside:
+                continue
+            line_max = self._line_max_cost(cand, berm)
+            if line_max >= 95:
+                continue
+            pt_cost = self._line_max_cost(cand, cand)
+            score = base_pen + 0.65 * line_max + 0.35 * pt_cost + 2.5 * math.hypot(cand[0] - rx, cand[1] - ry)
+            if score < best_score:
+                best_score = score
+                best_stage = cand
 
-        dump_yaw = math.atan2(stage_xy[1] - self.berm_y, stage_xy[0] - self.berm_x)
+        if best_stage is None:
+            cand_east = self._safe_goal(2.48, min(1.30, max(0.62, self.berm_y)))
+            cand_north = self._safe_goal(max(0.68, min(1.82, self.berm_x)), 1.98)
+            best_stage = cand_north if cand_north[1] > 1.58 else cand_east
+
+        dump_yaw = math.atan2(best_stage[1] - self.berm_y, best_stage[0] - self.berm_x)
         stop_x = max(0.70, min(1.82, self.berm_x + 0.38 * math.cos(dump_yaw)))
         stop_y = max(0.62, min(1.38, self.berm_y + 0.38 * math.sin(dump_yaw)))
-        return stage_xy, dump_yaw, (stop_x, stop_y)
+        return best_stage, dump_yaw, (stop_x, stop_y)
+
+    def _select_next_dig_wp(self, dig_wps: list, cur_idx: int, rx: float, ry: float, rem_dig_s: float) -> int:
+        """Pick next clear Excavation Zone trench waypoint, biasing south on the final return leg."""
+        n = len(dig_wps)
+        best_idx = (cur_idx + 1) % n
+        best_score = 1e18
+        late_exit = rem_dig_s <= 12.0
+        for idx, wp in enumerate(dig_wps):
+            if idx == cur_idx:
+                continue
+            line_c = self._line_max_cost((rx, ry), wp)
+            dist = math.hypot(wp[0] - rx, wp[1] - ry)
+            step_ahead_pen = 0.0 if (late_exit or idx == ((cur_idx + 1) % n)) else 1.2
+            exit_bias = (1.45 * wp[1]) if late_exit else 0.0
+            blocked_pen = 500.0 if line_c >= 95 else 0.5 * line_c
+            score = blocked_pen + dist + step_ahead_pen + exit_bias
+            if score < best_score:
+                best_score = score
+                best_idx = idx
+        return best_idx
 
     def _send_command(
         self, gx: float, gy: float, speed: float, torque_profile: str,
@@ -339,6 +399,10 @@ class MissionStateMachineNode(Node):
         ca.data = float(conveyor_angle)
         self.conveyor_angle_pub.publish(ca)
 
+        cp = Float64()
+        cp.data = max(0.0, min(1.0, float(conveyor_angle))) * math.radians(self.max_conveyor_tilt_deg)
+        self.conveyor_pos_pub.publish(cp)
+
         dm = Bool()
         dm.data = bool(dump_open)
         self.dump_pub.publish(dm)
@@ -362,9 +426,15 @@ class MissionStateMachineNode(Node):
         self._recovery_offset_y = 0.0
         if new_state == "EXCAVATE_HIGH_TORQUE":
             self.dig_stage = 0
+            self.dig_leg_t0_ns = now_ns
             self.dig_prev_xy = self.rover_xy
+            self._dig_leg_start_xy = self.rover_xy
+            self._dig_bog_until_s = -10.0
             self.trench_len_m = 0.0
             self.hopper_fill_pct = 0.0
+        elif new_state == "REVERSE_TO_BERM":
+            self._rev_best_dist = 1e9
+            self._rev_progress_s = now_ns * 1e-9
 
     def _publish_telemetry(self, total_elapsed: float) -> None:
         rx, ry = self.rover_xy
@@ -385,6 +455,8 @@ class MissionStateMachineNode(Node):
             "trench_len_m": round(self.trench_len_m, 2),
             "estimated_total_sand_kg": round(self.total_sand_kg, 1),
             "conveyor_angle": round(self.conveyor_angle, 2),
+            "conveyor_tilt_deg": round(self.conveyor_angle * self.max_conveyor_tilt_deg, 1),
+            "dig_duration_s": round(self.dig_duration_sec, 1),
             "dig_speed_mps": round(self.last_dig_speed, 2),
             "in_excavation_zone": rx >= 7.50,
             "in_construction_zone": (rx <= 2.00 and ry <= 1.50),
@@ -483,22 +555,22 @@ class MissionStateMachineNode(Node):
                 self._progress_t_ns = now_ns
                 self.get_logger().warn(f"Progress watchdog triggered; shifting target y by {self._recovery_offset_y:+.2f}m")
 
-        # Consistent portal corridors with adjacent un-trenched skim strips across cycles
-        # (enables validated Cycle 2+ outbound/return route reuse while cutting fresh shallow sand)
+        # Cycle 1 explores and chooses the best path dynamically; Cycle 2+ reuses the stored Cycle 1 corridor.
         strip_shift = 0.12 * ((self.cycle - 1) % 3)
         base_entry_y = min(3.40, 3.10 + strip_shift)
-        if self.cycle % 2 == 1:
-            dig_wp0_raw = (8.15, 3.48)
-            dig_wp1_raw = (7.75, 4.14)
+        if self.cycle >= 2 and self.enable_route_memory and self._cycle1_return_entry_xy is not None and abs(self._recovery_offset_y) < 1e-3:
+            c1x, c1y = self._cycle1_return_entry_xy
+            tx_exc, ty_exc = self._safe_goal(max(7.58, min(8.20, c1x)), max(0.75, min(4.25, c1y)))
         else:
-            dig_wp0_raw = (8.28, 3.30)
-            dig_wp1_raw = (7.82, 4.18)
-
-        tx_exc, ty_exc = self._safe_goal(7.62, max(0.65, min(4.35, base_entry_y + self._recovery_offset_y)))
-        dig_wp0 = self._safe_goal(*dig_wp0_raw)
-        dig_wp0 = (min(8.28, dig_wp0[0]), dig_wp0[1])
-        dig_wp1 = self._safe_goal(*dig_wp1_raw)
-        dig_wp1 = (min(8.15, dig_wp1[0]), dig_wp1[1])
+            tx_exc, ty_exc = self._safe_goal(7.62, max(0.65, min(4.35, base_entry_y + self._recovery_offset_y)))
+        if self.cycle % 2 == 1:
+            dig_wps_raw = [(8.15, 3.45), (7.80, 4.10), (8.25, 2.50), (7.80, 1.15)]
+        else:
+            dig_wps_raw = [(8.25, 3.25), (7.82, 1.25), (8.20, 2.55), (7.82, 4.15)]
+        dig_wps = []
+        for wx_r, wy_r in dig_wps_raw:
+            wp = self._safe_goal(wx_r, wy_r)
+            dig_wps.append((max(7.58, min(8.32, wp[0])), max(0.75, min(4.25, wp[1]))))
         ret_entry_y = max(0.50, min(1.35, self.berm_y + 0.10))
         out_seg_type = "outbound" if self.cycle == 1 else "outbound_berm"
 
@@ -534,9 +606,10 @@ class MissionStateMachineNode(Node):
                 self._transition("OUTBOUND_HIGH_SPEED", now_ns)
 
         elif self.state == "OUTBOUND_HIGH_SPEED":
-            # Pre-spin conveyor and half-lower hinge 0.5 m before Excavation Zone to eliminate inrush stall
-            pre_spin = 0.70 if rx >= 7.10 else 0.0
-            pre_ang = 0.55 if rx >= 7.10 else 0.0
+            # Pre-spin conveyor and half-lower hinge only once aligned cleanly near Excavation Zone entry
+            near_entry = rx >= 7.26 and math.hypot(tx_exc - rx, ty_exc - ry) < 0.85
+            pre_spin = 0.70 if near_entry else 0.0
+            pre_ang = 0.50 if near_entry else 0.0
             self._send_command(tx_exc, ty_exc, self.max_speed, "HIGH_SPEED_CRUISE", pre_spin, False, pre_ang)
             if math.hypot(tx_exc - rx, ty_exc - ry) < 0.45 or rx >= 7.55:
                 self._emit_route_segment(
@@ -553,29 +626,49 @@ class MissionStateMachineNode(Node):
                 ds_step = 0.0
             self.dig_prev_xy = (rx, ry)
 
-            # Slip- & power-modulated shallow skim speed (faster when shallow crust is loose, feathered on bog)
-            if self.slip_ratio < 0.16 and self.power_amps < 22.0:
+            # Slip- & power-modulated shallow skim + momentary anti-bog relief
+            if self.slip_ratio >= 0.52 or self.power_amps >= 29.0:
+                self._dig_bog_until_s = now_s + 1.4
+            if now_s < self._dig_bog_until_s:
+                dig_speed = 0.15
+                target_angle = 0.38
+            elif self.slip_ratio < 0.16 and self.power_amps < 22.0:
                 dig_speed = min(self.max_speed, 0.28)
-                dig_angle = 1.00
+                target_angle = 1.00
             elif self.slip_ratio < 0.36 and self.power_amps < 26.0:
                 alpha = (self.slip_ratio - 0.16) / 0.20
                 dig_speed = 0.28 - 0.10 * alpha
-                dig_angle = 1.00 - 0.18 * alpha
+                target_angle = 1.00 - 0.18 * alpha
             else:
                 dig_speed = 0.14
-                dig_angle = 0.62
+                target_angle = 0.62
+
+            # Smooth 1.0 s hinge lower ramp so conveyor reaches up to 45 deg without impact spikes
+            dig_angle = min(1.0, max(0.25, state_elapsed)) * target_angle
 
             self.last_dig_speed = dig_speed
             self.trench_len_m += ds_step
-            fill_inc = (ds_step / 1.35) * 100.0 * (0.65 + 0.35 * dig_angle) * max(0.35, 1.0 - 0.55 * self.slip_ratio)
-            self.hopper_fill_pct = min(100.0, self.hopper_fill_pct + fill_inc)
+            time_fill = (state_elapsed / max(1.0, self.dig_duration_sec)) * 100.0
+            dist_fill = min(100.0, (self.trench_len_m / 6.0) * 100.0)
+            self.hopper_fill_pct = min(100.0, max(self.hopper_fill_pct, 0.75 * time_fill + 0.25 * dist_fill))
 
-            if self.dig_stage == 0 and (math.hypot(dig_wp0[0] - rx, dig_wp0[1] - ry) < 0.42 or state_elapsed >= 3.6):
-                self.dig_stage = 1
-            cur_dig_wp = dig_wp0 if self.dig_stage == 0 else dig_wp1
+            if self.dig_leg_t0_ns is None:
+                self.dig_leg_t0_ns = now_ns
+            leg_elapsed = (now_ns - self.dig_leg_t0_ns) * 1e-9
+            leg_prog = math.hypot(rx - self._dig_leg_start_xy[0], ry - self._dig_leg_start_xy[1])
+            cur_dig_wp = dig_wps[self.dig_stage % len(dig_wps)]
+            leg_stalled = (leg_elapsed >= 3.5 and leg_prog < 0.14)
+            if math.hypot(cur_dig_wp[0] - rx, cur_dig_wp[1] - ry) < 0.42 or leg_elapsed >= 9.0 or leg_stalled:
+                rem_dig_s = max(0.0, self.dig_duration_sec - state_elapsed)
+                self.dig_stage = self._select_next_dig_wp(dig_wps, self.dig_stage, rx, ry, rem_dig_s)
+                self.dig_leg_t0_ns = now_ns
+                self._dig_leg_start_xy = (rx, ry)
+                cur_dig_wp = dig_wps[self.dig_stage]
             self._send_command(cur_dig_wp[0], cur_dig_wp[1], dig_speed, "DIG_HIGH_TORQUE", 1.0, False, dig_angle)
 
-            if (self.hopper_fill_pct >= 96.0 and self.trench_len_m >= 1.25) or state_elapsed >= 8.8:
+            if state_elapsed >= self.dig_duration_sec:
+                if self.cycle == 1:
+                    self._cycle1_return_entry_xy = (rx, ry)
                 stage_xy, dump_yaw, stop_xy = self._compute_dump_approach()
                 self._stage_xy = stage_xy
                 self._dump_yaw = dump_yaw
@@ -640,11 +733,15 @@ class MissionStateMachineNode(Node):
             dump_yaw = self._dump_yaw
             self._send_command(dx_stop, dy_stop, min(self.max_speed, 0.26), "BERM_REVERSE_ALIGN", 0.0, False, 0.0, goal_yaw=dump_yaw)
             dist_to_stop = math.hypot(dx_stop - rx, dy_stop - ry)
+            if dist_to_stop < self._rev_best_dist - 0.06:
+                self._rev_best_dist = dist_to_stop
+                self._rev_progress_s = now_s
             in_zone = (rx <= 2.00 and ry <= 1.50)
-            if dist_to_stop <= self.berm_align_tol_m or (state_elapsed >= 8.0 and in_zone and dist_to_stop <= 0.35):
+            rev_stalled = (now_s - self._rev_progress_s) >= 4.8 and dist_to_stop > 0.35
+            if dist_to_stop <= self.berm_align_tol_m or (state_elapsed >= 7.5 and in_zone and dist_to_stop <= 0.35):
                 self._transition("DUMP_IN_OVAL_BERM", now_ns)
-            elif state_elapsed >= 10.5:
-                self.get_logger().warn("Reverse berm entry timed out; switching to direct berm alignment.")
+            elif state_elapsed >= 8.5 or rev_stalled:
+                self.get_logger().warn("Reverse berm entry blocked/stalled; switching to direct berm alignment.")
                 self._transition("ALIGN_OVAL_BERM", now_ns)
 
         elif self.state == "ALIGN_OVAL_BERM":
@@ -670,11 +767,15 @@ class MissionStateMachineNode(Node):
                     f"(deposits={self.berm_deposits})"
                 )
                 more_cycles = (self.max_cycles == 0) or (self.cycle < self.max_cycles)
-                enough_time = (self.deadline_sec - total_elapsed) > 45.0
+                enough_time = (self.deadline_sec - total_elapsed) > (self.dig_duration_sec + 35.0)
                 if more_cycles and (self.max_cycles > 0 or enough_time):
                     self.cycle += 1
-                    nxt_strip = 0.12 * ((self.cycle - 1) % 3)
-                    nxt_tx, nxt_ty = self._safe_goal(7.62, min(3.40, 3.10 + nxt_strip))
+                    if self.cycle >= 2 and self.enable_route_memory and self._cycle1_return_entry_xy is not None:
+                        c1x, c1y = self._cycle1_return_entry_xy
+                        nxt_tx, nxt_ty = self._safe_goal(max(7.58, min(8.20, c1x)), max(0.75, min(4.25, c1y)))
+                    else:
+                        nxt_strip = 0.12 * ((self.cycle - 1) % 3)
+                        nxt_tx, nxt_ty = self._safe_goal(7.62, min(3.40, 3.10 + nxt_strip))
                     self._emit_route_segment("start", "outbound_berm", "empty", (nxt_tx, nxt_ty))
                     self._transition("START_HIGH_TORQUE_LAUNCH", now_ns)
                 else:

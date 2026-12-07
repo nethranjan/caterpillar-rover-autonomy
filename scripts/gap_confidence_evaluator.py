@@ -141,12 +141,14 @@ class GapConfidenceEvaluatorNode(Node):
         except json.JSONDecodeError:
             return
 
-        now_s = time.monotonic()
+        clk_ns = self.get_clock().now().nanoseconds
+        now_s = (clk_ns * 1e-9) if clk_ns > 0 else time.monotonic()
         self._tracks = [tr for tr in self._tracks if (now_s - tr["t"]) <= 2.0]
         self.latest_gaps_data = data
 
         best_approved = None
-        ma = MarkerArray()
+        need_markers = self.marker_pub.get_subscription_count() > 0
+        ma = MarkerArray() if need_markers else None
         now_stamp = self.get_clock().now().to_msg()
 
         for idx, g in enumerate(data.get("gaps", [])):
@@ -159,40 +161,42 @@ class GapConfidenceEvaluatorNode(Node):
                 if best_approved is None or conf > best_approved["confidence"]:
                     best_approved = g
 
-            mk = Marker()
-            mk.header.frame_id = "world"
-            mk.header.stamp = now_stamp
-            mk.ns = "gap_evaluations"
-            mk.id = idx * 2
-            mk.type = Marker.SPHERE
-            mk.action = Marker.ADD
-            mk.pose.position.x = float(g["gx"])
-            mk.pose.position.y = float(g["gy"])
-            mk.pose.position.z = 0.45
-            mk.scale.x = mk.scale.y = mk.scale.z = 0.20
-            mk.color.a = 0.90
-            mk.color.r, mk.color.g, mk.color.b = (0.10, 0.85, 0.25) if approved else (0.92, 0.15, 0.15)
-            mk.lifetime.sec = 1
-            ma.markers.append(mk)
+            if need_markers:
+                mk = Marker()
+                mk.header.frame_id = "world"
+                mk.header.stamp = now_stamp
+                mk.ns = "gap_evaluations"
+                mk.id = idx * 2
+                mk.type = Marker.SPHERE
+                mk.action = Marker.ADD
+                mk.pose.position.x = float(g["gx"])
+                mk.pose.position.y = float(g["gy"])
+                mk.pose.position.z = 0.45
+                mk.scale.x = mk.scale.y = mk.scale.z = 0.20
+                mk.color.a = 0.90
+                mk.color.r, mk.color.g, mk.color.b = (0.10, 0.85, 0.25) if approved else (0.92, 0.15, 0.15)
+                mk.lifetime.sec = 1
+                ma.markers.append(mk)
 
-            txt = Marker()
-            txt.header.frame_id = "world"
-            txt.header.stamp = now_stamp
-            txt.ns = "gap_labels"
-            txt.id = idx * 2 + 1
-            txt.type = Marker.TEXT_VIEW_FACING
-            txt.action = Marker.ADD
-            txt.pose.position.x = float(g["gx"])
-            txt.pose.position.y = float(g["gy"])
-            txt.pose.position.z = 0.78
-            txt.scale.z = 0.18
-            txt.color.a = 1.0
-            txt.color.r, txt.color.g, txt.color.b = (0.1, 0.9, 0.2) if approved else (0.95, 0.2, 0.2)
-            txt.text = f"W={g['gap_width_m']:.2f}m | Conf={conf:.1f}% {'OK' if approved else 'AVOID'}"
-            txt.lifetime.sec = 1
-            ma.markers.append(txt)
+                txt = Marker()
+                txt.header.frame_id = "world"
+                txt.header.stamp = now_stamp
+                txt.ns = "gap_labels"
+                txt.id = idx * 2 + 1
+                txt.type = Marker.TEXT_VIEW_FACING
+                txt.action = Marker.ADD
+                txt.pose.position.x = float(g["gx"])
+                txt.pose.position.y = float(g["gy"])
+                txt.pose.position.z = 0.78
+                txt.scale.z = 0.18
+                txt.color.a = 1.0
+                txt.color.r, txt.color.g, txt.color.b = (0.1, 0.9, 0.2) if approved else (0.95, 0.2, 0.2)
+                txt.text = f"W={g['gap_width_m']:.2f}m | Conf={conf:.1f}% {'OK' if approved else 'AVOID'}"
+                txt.lifetime.sec = 1
+                ma.markers.append(txt)
 
-        self.marker_pub.publish(ma)
+        if need_markers:
+            self.marker_pub.publish(ma)
 
         pt = PointStamped()
         pt.header.frame_id = "world"

@@ -15,6 +15,7 @@ Upgrades for Real-World Rover + Intel i3 Mini PC:
   5. Extracts ALL valid inter-rock AND rock-to-corridor-wall gaps with stable spatial IDs.
 """
 
+import array
 import json
 import math
 from collections import deque
@@ -152,12 +153,19 @@ class ObstacleGapMapperNode(Node):
         self.rover_world = (float(p.x), float(p.y), yaw)
         self.rover_wz = wz
         self.has_filtered_odom = True
-        # Only the ground physically occupied by the rover is known at startup.
-        dx = self._grid_x[None, :] - float(p.x)
-        dy = self._grid_y[:, None] - float(p.y)
-        cy, sy = math.cos(yaw), math.sin(yaw)
-        bx, by = cy * dx + sy * dy, -sy * dx + cy * dy
-        self.observed |= (np.abs(bx) < .48) & (np.abs(by) < .30)
+        # Only the ground physically occupied by the rover is known at startup (local bounding slice avoids full-grid allocs at 25 Hz).
+        rx_f, ry_f = float(p.x), float(p.y)
+        r_margin = 0.58
+        ix0 = max(0, int((rx_f - r_margin) / self.RES_M))
+        ix1 = min(self.nx, int((rx_f + r_margin) / self.RES_M) + 1)
+        iy0 = max(0, int((ry_f - r_margin) / self.RES_M))
+        iy1 = min(self.ny, int((ry_f + r_margin) / self.RES_M) + 1)
+        if ix0 < ix1 and iy0 < iy1:
+            dx = self._grid_x[None, ix0:ix1] - rx_f
+            dy = self._grid_y[iy0:iy1, None] - ry_f
+            cy, sy = math.cos(yaw), math.sin(yaw)
+            bx, by = cy * dx + sy * dy, -sy * dx + cy * dy
+            self.observed[iy0:iy1, ix0:ix1] |= (np.abs(bx) < 0.48) & (np.abs(by) < 0.30)
         self._pose_history.append((self._stamp_sec(msg.header.stamp), float(p.x), float(p.y), yaw, wz))
 
     def _on_raw_odom(self, msg: Odometry) -> None:
@@ -512,8 +520,13 @@ class ObstacleGapMapperNode(Node):
 
         for lbl in range(1, num_labels):
             area = int(stats[lbl, cv2.CC_STAT_AREA])
-            mask = (labels == lbl)
-            if np.any(tof_confirmed[mask]):
+            x0 = int(stats[lbl, cv2.CC_STAT_LEFT])
+            y0 = int(stats[lbl, cv2.CC_STAT_TOP])
+            bw = int(stats[lbl, cv2.CC_STAT_WIDTH])
+            bh = int(stats[lbl, cv2.CC_STAT_HEIGHT])
+            x1, y1 = x0 + bw, y0 + bh
+            mask = (labels[y0:y1, x0:x1] == lbl)
+            if np.any(tof_confirmed[y0:y1, x0:x1][mask]):
                 min_area = 1
             elif tof_only:
                 min_area = 2
@@ -525,14 +538,14 @@ class ObstacleGapMapperNode(Node):
             mx = (cx_cell + 0.5) * self.RES_M
             my = (cy_cell + 0.5) * self.RES_M
 
-            w_box = float(stats[lbl, cv2.CC_STAT_WIDTH]) * self.RES_M
-            h_box = float(stats[lbl, cv2.CC_STAT_HEIGHT]) * self.RES_M
+            w_box = float(bw) * self.RES_M
+            h_box = float(bh) * self.RES_M
             rad = max(0.12, 0.5 * math.hypot(w_box, h_box))
             if rad > 0.55:
                 rad = max(0.14, math.sqrt((area * self.RES_M * self.RES_M) / math.pi) + 0.04)
 
-            hits = float(np.sum(self.hit_count[mask]))
-            mean_z = float(np.mean(self.ema_z[mask]))
+            hits = float(np.sum(self.hit_count[y0:y1, x0:x1][mask]))
+            mean_z = float(np.mean(self.ema_z[y0:y1, x0:x1][mask]))
             is_crater = mean_z < -0.028
 
             clusters.append({
@@ -567,21 +580,25 @@ class ObstacleGapMapperNode(Node):
 
         # 2.5D Traversability slope/roughness penalty (0..22) on observed free cells
         need_terrain = getattr(self.terrain_pub, "get_subscription_count", lambda: 1)() > 0
-        gx = cv2.Sobel(self.ema_z, cv2.CV_32F, 1, 0, ksize=3) / (8.0 * self.RES_M)
-        gy = cv2.Sobel(self.ema_z, cv2.CV_32F, 0, 1, ksize=3) / (8.0 * self.RES_M)
-        slope_mag = np.maximum(np.hypot(gx, gy), self.plane_slope)
         observed = self.observed
-        trav_penalty = np.where(
-            observed,
-            np.clip(
-                np.clip((slope_mag - 0.12) / 0.35, 0.0, 1.0) * 14.0
-                + np.clip((np.abs(self.ema_z) - 0.025) / 0.04, 0.0, 1.0) * 8.0,
+        if np.any(observed):
+            gx = cv2.Sobel(self.ema_z, cv2.CV_32F, 1, 0, ksize=3) / (8.0 * self.RES_M)
+            gy = cv2.Sobel(self.ema_z, cv2.CV_32F, 0, 1, ksize=3) / (8.0 * self.RES_M)
+            slope_mag = np.maximum(np.hypot(gx, gy), self.plane_slope)
+            trav_penalty = np.where(
+                observed,
+                np.clip(
+                    np.clip((slope_mag - 0.12) / 0.35, 0.0, 1.0) * 14.0
+                    + np.clip((np.abs(self.ema_z) - 0.025) / 0.04, 0.0, 1.0) * 8.0,
+                    0.0,
+                    22.0,
+                ),
                 0.0,
-                22.0,
-            ),
-            0.0,
-        )
-        soft_cost = np.clip(esdf_cost + trav_penalty, 0.0, 94.0)
+            )
+            soft_cost = np.clip(esdf_cost + trav_penalty, 0.0, 94.0)
+        else:
+            slope_mag = self.plane_slope
+            soft_cost = np.clip(esdf_cost, 0.0, 94.0)
         grid_vals = np.round(soft_cost).astype(np.int8)
         grid_vals[~observed] = -1
         grid_vals[hard_mask] = 100
@@ -622,7 +639,7 @@ class ObstacleGapMapperNode(Node):
         msg.info.origin.position.x = 0.0
         msg.info.origin.position.y = 0.0
         msg.info.origin.position.z = 0.30
-        msg.data = grid_vals.ravel().tolist()
+        msg.data = array.array("b", grid_vals.tobytes())
         return msg
 
     def _publish_map_and_gaps(self) -> None:

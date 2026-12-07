@@ -31,7 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from route_memory_manager import RouteMemoryManager
 from route_replay_controller import RouteReplayController
 from route_validator import RouteValidator
-from navigation_core import plan_route, line_cost
+from navigation_core import plan_route, line_cost, line_cells
 
 
 def normalize_angle(a: float) -> float:
@@ -58,7 +58,7 @@ class ThetaStarAdaptiveDwaNode(Node):
         self.declare_parameter("max_lin_accel", 1.60)
         self.declare_parameter("max_ang_accel", 3.60)
         pkg_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        self.declare_parameter("enable_route_memory", False)
+        self.declare_parameter("enable_route_memory", True)
         self.declare_parameter("route_memory_dir", os.path.join(pkg_root, "route_memory"))
         self.declare_parameter("map_id", "caterpillar_arena_9x5")
 
@@ -88,6 +88,8 @@ class ThetaStarAdaptiveDwaNode(Node):
 
         self.costmap: Optional[OccupancyGrid] = None
         self.grid_np: Optional[np.ndarray] = None
+        self._grid_i32: Optional[np.ndarray] = None
+        self._avoid_idx_cache: Optional[Tuple[Tuple[int, int], np.ndarray, np.ndarray]] = None
         self.terrain_layers: Optional[np.ndarray] = None
         self.approved_gap: Optional[Tuple[float, float, float]] = None
 
@@ -206,7 +208,15 @@ class ThetaStarAdaptiveDwaNode(Node):
 
     def _on_costmap(self, msg: OccupancyGrid) -> None:
         self.costmap = msg
-        self.grid_np = np.array(msg.data, dtype=np.int8).reshape(msg.info.height, msg.info.width)
+        try:
+            raw = np.frombuffer(msg.data, dtype=np.int8)
+            grid = raw.reshape(msg.info.height, msg.info.width)
+        except (TypeError, BufferError, ValueError):
+            grid = np.array(msg.data, dtype=np.int8).reshape(msg.info.height, msg.info.width)
+        self.grid_np = grid
+        grid_i32 = grid.astype(np.int32)
+        grid_i32[grid_i32 < 0] = 100
+        self._grid_i32 = grid_i32
         self.last_costmap_s = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
 
     def _on_terrain_layers(self, msg: UInt8MultiArray) -> None:
@@ -405,10 +415,17 @@ class ThetaStarAdaptiveDwaNode(Node):
         self._avoid_regions = [r for r in self._avoid_regions if r[2] > now_s]
         planning_grid = self.grid_np.copy()
         if self._avoid_regions:
-            yy, xx = np.indices(planning_grid.shape)
+            shape = planning_grid.shape
+            cache = getattr(self, "_avoid_idx_cache", None)
+            if cache is None or cache[0] != shape:
+                yy, xx = np.indices(shape, dtype=np.float32)
+                cache = (shape, yy + 0.5, xx + 0.5)
+                self._avoid_idx_cache = cache
+            _, yy_c, xx_c = cache
             res = self.costmap.info.resolution
+            px_c, py_c = xx_c * res, yy_c * res
             for x, y, _ in self._avoid_regions:
-                area = ((xx + .5) * res - x)**2 + ((yy + .5) * res - y)**2 < .45**2
+                area = (px_c - x) ** 2 + (py_c - y) ** 2 < 0.2025
                 area &= (planning_grid >= 0) & (planning_grid < 95)
                 planning_grid[area] = np.maximum(planning_grid[area], 88)
         route = plan_route(planning_grid, self.costmap.info.resolution, start_xy, goal_xy)
@@ -478,14 +495,20 @@ class ThetaStarAdaptiveDwaNode(Node):
         }
 
     def _sample_grid_batch(self, xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
-        res = self.costmap.info.resolution
+        inv_res = 1.0 / self.costmap.info.resolution
         h, w = self.grid_np.shape
-        ix = np.floor(xs / res).astype(np.int32)
-        iy = np.floor(ys / res).astype(np.int32)
+        ix = np.floor(xs * inv_res).astype(np.int32)
+        iy = np.floor(ys * inv_res).astype(np.int32)
         oob = (ix < 0) | (ix >= w) | (iy < 0) | (iy >= h)
-        ix_c = np.clip(ix, 0, w - 1)
-        iy_c = np.clip(iy, 0, h - 1)
-        costs = self.grid_np[iy_c, ix_c].astype(np.int32)
+        np.clip(ix, 0, w - 1, out=ix)
+        np.clip(iy, 0, h - 1, out=iy)
+        grid_i32 = getattr(self, "_grid_i32", None)
+        if grid_i32 is not None and grid_i32.shape == (h, w):
+            costs = grid_i32[iy, ix]
+            if np.any(oob):
+                costs = np.where(oob, 100, costs)
+            return costs
+        costs = self.grid_np[iy, ix].astype(np.int32)
         return np.where(oob | (costs < 0), 100, costs)
 
     def _point_cost(self, x: float, y: float) -> int:
@@ -653,8 +676,11 @@ class ThetaStarAdaptiveDwaNode(Node):
             v_cap = min(v_cap, tof_cap)
         if min(tof_l, tof_r) < 0.45:
             v_cap = min(v_cap, 0.34)
+        # Turn-aware cornering cap: shed speed before sharp bends near obstacles
+        if abs(heading_err) > 0.65 and (max_cost_ahead >= 55 or front_tof_min < 1.45):
+            v_cap = min(v_cap, max(0.24, eff_speed_limit * (1.0 - 0.35 * min(1.0, abs(heading_err) / 1.5))))
 
-        # 4. Vectorized 3-Circle Footprint Dynamic-Window DWA Rollout (1.20 s horizon = 6 x 0.20 s)
+        # 4. Vectorized 3-Circle Footprint Dynamic-Window DWA Rollout (1.20 s horizon)
         # Footprint circles: (-0.16, 0.0, +0.15) with 0.34 m inflation cover [-0.50, +0.49] m (actual -0.485..+0.462 m)
         prev_v, prev_w = self.actual_vx, self.actual_wz
         dv_win = self.max_lin_accel * self.dt_ctrl
@@ -666,23 +692,24 @@ class ThetaStarAdaptiveDwaNode(Node):
         w_hi = min(self.max_hw_omega, prev_w + dw_win)
         if w_hi <= w_lo + 1e-3:
             w_lo, w_hi = -self.max_hw_omega, self.max_hw_omega
-        v_core = np.array([v_hi]) if abs(v_hi - v_lo) < 0.03 else np.linspace(v_lo, v_hi, 5)
+        v_core = np.array([v_hi], dtype=np.float32) if abs(v_hi - v_lo) < 0.03 else np.linspace(v_lo, v_hi, 5, dtype=np.float32)
         if v_lo > 0.04:
-            v_vals = np.unique(np.concatenate(([0.0, 0.5 * v_lo], v_core)))
+            v_vals = np.unique(np.concatenate((np.array([0.0, 0.5 * v_lo], dtype=np.float32), v_core)))
         else:
             v_vals = v_core
-        w_vals = np.linspace(w_lo, w_hi, 11)
+        w_vals = np.linspace(w_lo, w_hi, 11, dtype=np.float32)
         vv, ww = np.meshgrid(v_vals, w_vals, indexing="ij")
         v_flat = vv.ravel()
         w_flat = ww.ravel()
         n_traj = v_flat.size
 
-        px = np.full(n_traj, rx, dtype=np.float64)
-        py = np.full(n_traj, ry, dtype=np.float64)
-        pyaw = np.full(n_traj, ryaw, dtype=np.float64)
+        px = np.full(n_traj, rx, dtype=np.float32)
+        py = np.full(n_traj, ry, dtype=np.float32)
+        pyaw = np.full(n_traj, ryaw, dtype=np.float32)
         blocked = np.zeros(n_traj, dtype=bool)
-        clear_pen = np.zeros(n_traj, dtype=np.float64)
-        dt_sim = 0.075
+        clear_pen = np.zeros(n_traj, dtype=np.float32)
+        dt_sim = np.float32(0.075)
+        offsets = np.array([-0.16, 0.0, 0.15], dtype=np.float32)[:, None]
 
         # If rover is already inside an inflated cell, allow exiting within 0.45s into free space
         cy0, sy0 = math.cos(ryaw), math.sin(ryaw)
@@ -697,11 +724,10 @@ class ThetaStarAdaptiveDwaNode(Node):
             px += v_flat * c_y * dt_sim
             py += v_flat * s_y * dt_sim
 
-            # Check 3 footprint circles: center (0), front conveyor (+0.15m), rear hopper (-0.16m)
-            c_mid = self._sample_grid_batch(px, py)
-            c_front = self._sample_grid_batch(px + 0.15 * c_y, py + 0.15 * s_y)
-            c_rear = self._sample_grid_batch(px - 0.16 * c_y, py - 0.16 * s_y)
-            c_step = np.maximum(c_mid, np.maximum(c_front, c_rear))
+            # Batched 3-circle lookup: single _sample_grid_batch call instead of 3 per step
+            xs_3 = (px[None, :] + offsets * c_y[None, :]).ravel()
+            ys_3 = (py[None, :] + offsets * s_y[None, :]).ravel()
+            c_step = self._sample_grid_batch(xs_3, ys_3).reshape(3, n_traj).max(axis=0)
 
             step_limit = 101 if (escaping_fringe and step_i < 6) else 95
             blocked |= (c_step >= step_limit)
@@ -709,16 +735,20 @@ class ThetaStarAdaptiveDwaNode(Node):
 
         # Terminal braking tail: a trajectory is admissible only if it can stop.
         bv, bw = v_flat.copy(), w_flat.copy()
-        dt_brake = 0.08
+        dt_brake = np.float32(0.08)
+        decel_step = np.float32(0.65) * dt_brake
+        ang_decel_step = np.float32(2.0) * dt_brake
         for _ in range(14):
-            bv = np.maximum(0.0, bv - .65 * dt_brake)
-            bw = np.sign(bw) * np.maximum(0.0, np.abs(bw) - 2.0 * dt_brake)
+            bv = np.maximum(0.0, bv - decel_step)
+            bw = np.sign(bw) * np.maximum(0.0, np.abs(bw) - ang_decel_step)
             pyaw += bw * dt_brake
-            cy, sy = np.cos(pyaw), np.sin(pyaw)
+            cy = np.cos(pyaw)
+            sy = np.sin(pyaw)
             px += bv * cy * dt_brake
             py += bv * sy * dt_brake
-            for off in (-.16, 0.0, .15):
-                blocked |= self._sample_grid_batch(px + off * cy, py + off * sy) >= 95
+            xs_b = (px[None, :] + offsets * cy[None, :]).ravel()
+            ys_b = (py[None, :] + offsets * sy[None, :]).ravel()
+            blocked |= self._sample_grid_batch(xs_b, ys_b).reshape(3, n_traj).max(axis=0) >= 95
         valid = ~blocked
         if not np.any(valid):
             self._dwa_blocked_flag = True
@@ -735,9 +765,9 @@ class ThetaStarAdaptiveDwaNode(Node):
         self._dwa_blocked_flag = False
 
         rem_dist = np.hypot(tx - px, ty - py)
-        end_heading = np.abs(np.arctan2(np.sin(np.arctan2(ty - py, tx - px) - pyaw),
-                                        np.cos(np.arctan2(ty - py, tx - px) - pyaw)))
-        # Side & front ToF clearance bias for smooth corridor centering without oscillation
+        tgt_brg = np.arctan2(ty - py, tx - px)
+        end_heading = np.abs(np.arctan2(np.sin(tgt_brg - pyaw), np.cos(tgt_brg - pyaw)))
+        # Side & front ToF clearance bias + approved wide-gap centering bias
         tof_bias = np.zeros_like(w_flat)
         if tof_l < 0.55:
             tof_bias -= (0.55 - tof_l) * 1.4 * np.maximum(0.0, w_flat)
@@ -746,10 +776,22 @@ class ThetaStarAdaptiveDwaNode(Node):
         if front_tof_min < 1.50 and abs(tof_fl - tof_fr) > 0.15:
             steer_dir = 1.0 if tof_fl > tof_fr else -1.0
             tof_bias += 0.28 * steer_dir * w_flat
+        gap = getattr(self, "approved_gap", None)
+        eff_heading = end_heading
+        if gap is not None:
+            gx_g, gy_g, conf_g = gap
+            gap_d = math.hypot(gx_g - rx, gy_g - ry)
+            if 0.45 <= gap_d <= 2.80 and conf_g > 90.0:
+                gap_brg = math.atan2(gy_g - ry, gx_g - rx)
+                goal_brg = math.atan2(ty - ry, tx - rx)
+                if abs(normalize_angle(gap_brg - goal_brg)) < math.radians(42.0):
+                    gap_heading = np.abs(np.arctan2(np.sin(gap_brg - pyaw), np.cos(gap_brg - pyaw)))
+                    eff_heading = 0.35 * end_heading + 0.65 * gap_heading
+                    tof_bias += 0.65 * (np.hypot(gx_g - rx, gy_g - ry) - np.hypot(gx_g - px, gy_g - py))
 
         scores = (
             -2.6 * rem_dist
-            - 1.15 * end_heading
+            - 1.15 * eff_heading
             + 1.25 * v_flat
             - clear_pen
             - 0.22 * np.abs(w_flat - prev_w)
@@ -861,7 +903,8 @@ class ThetaStarAdaptiveDwaNode(Node):
         seg_type = str(cfg.get("segment_type", "outbound"))
         payload_state = str(cfg.get("payload_state", "empty"))
         cycle = int(cfg.get("cycle", 1))
-        reuse_allowed = bool(cfg.get("reuse_allowed", True)) and self.enable_route_memory
+        # Cycle 1 always explores & picks the best path fresh; only Cycle 2+ reuses stored Cycle 1 routes.
+        reuse_allowed = bool(cfg.get("reuse_allowed", False)) and self.enable_route_memory and (cycle >= 2)
         goal_l = cfg.get("goal_xy")
         val_goal = (float(goal_l[0]), float(goal_l[1])) if goal_l else (self.goal_world or (0.0, 0.0))
 
@@ -872,7 +915,9 @@ class ThetaStarAdaptiveDwaNode(Node):
 
         if reuse_allowed:
             rx, ry, _ = self.rover_world
-            ok, rec, load_reason = self.route_memory.load_best_matching_route(seg_type, (rx, ry), val_goal)
+            ok, rec, load_reason = self.route_memory.load_best_matching_route(
+                seg_type, (rx, ry), val_goal, current_mission_only=True
+            )
             if ok and rec is not None:
                 mode, val_status = self.replay_ctrl.activate_route(
                     route_record=rec,
@@ -929,11 +974,12 @@ class ThetaStarAdaptiveDwaNode(Node):
         self.route_status_pub.publish(msg)
 
     def _path_is_blocked(self, pts: List[Tuple[float, float]], rx: float, ry: float) -> bool:
-        """Check segments within 3.2 m ahead for newly mapped obstacles."""
+        """Check segments within 3.2 m ahead for newly mapped obstacles (zero-copy cell walk)."""
         if len(pts) < 2 or self.costmap is None or self.grid_np is None:
             return False
         res = self.costmap.info.resolution
         h, w = self.grid_np.shape
+        grid = self.grid_np
         for i in range(len(pts) - 1):
             ax, ay = pts[i]
             bx, by = pts[i + 1]
@@ -941,9 +987,9 @@ class ThetaStarAdaptiveDwaNode(Node):
                 continue
             c0 = (max(0, min(w - 1, int(ax / res))), max(0, min(h - 1, int(ay / res))))
             c1 = (max(0, min(w - 1, int(bx / res))), max(0, min(h - 1, int(by / res))))
-            ok, _ = self._line_of_sight_cost(c0, c1, max_cost=93)
-            if not ok:
-                return True
+            for cx, cy in line_cells(c0, c1):
+                if not (0 <= cx < w and 0 <= cy < h) or int(grid[cy, cx]) >= 93:
+                    return True
         return False
 
     @staticmethod
@@ -1208,7 +1254,8 @@ class ThetaStarAdaptiveDwaNode(Node):
             cte_prev = 0.0
             if self._cached_path:
                 _, _, cte_prev = self._polyline_lookahead(self._cached_path, rx, ry, 0.8)
-            if self._plan_tick % 25 == 0 or len(self._cached_path) < 2 or path_blocked or goal_moved or cte_prev > 0.65:
+            need_periodic = (cte_prev >= 0.35 and self._plan_tick % 25 == 0) or (self._plan_tick % 60 == 0)
+            if need_periodic or len(self._cached_path) < 2 or path_blocked or goal_moved or cte_prev > 0.55:
                 t0_plan = time.perf_counter()
                 self._cached_path = self._lazy_theta_star((rx, ry), (gx, gy))
                 self._cached_plan_goal = (gx, gy)

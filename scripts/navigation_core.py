@@ -47,6 +47,18 @@ def line_cost(grid, a, b, allow_unknown=True):
     return math.hypot(b[0] - a[0], b[1] - a[1]) * sum(weights) / len(weights)
 
 
+def _fast_line_cost(w_arr, blocked, h, w, a, b):
+    """Fast line cost on precomputed weight/blocked tables, aborting on first blocked cell."""
+    total_w = 0.0
+    count = 0
+    for x, y in line_cells(a, b):
+        if not (0 <= x < w and 0 <= y < h) or blocked[y][x]:
+            return math.inf
+        total_w += w_arr[y][x]
+        count += 1
+    return math.hypot(b[0] - a[0], b[1] - a[1]) * total_w / count
+
+
 def plan_route(grid, res, start, goal):
     """Weighted-cost A* followed by cost-preserving, corner-safe string pulling.
 
@@ -106,12 +118,14 @@ def plan_route(grid, res, start, goal):
     cells.reverse()
     cumulative = [0.0]
     for a, b in zip(cells, cells[1:]):
-        cumulative.append(cumulative[-1] + line_cost(grid, a, b))
+        cumulative.append(cumulative[-1] + _fast_line_cost(w_arr, blocked, h, w, a, b))
     smooth, i = [cells[0]], 0
     while i < len(cells) - 1:
         j = len(cells) - 1
+        ci = cells[i]
+        base_c = cumulative[i]
         while j > i + 1:
-            if line_cost(grid, cells[i], cells[j]) <= (cumulative[j] - cumulative[i]) * 1.01:
+            if _fast_line_cost(w_arr, blocked, h, w, ci, cells[j]) <= (cumulative[j] - base_c) * 1.01:
                 break
             j -= 1
         smooth.append(cells[j])

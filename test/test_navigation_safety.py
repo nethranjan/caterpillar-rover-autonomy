@@ -375,6 +375,16 @@ class ProductionSafetyTests(unittest.TestCase):
         self.assertLessEqual(obj.rover_world[0], 2.00)
         self.assertLess(math.hypot(hopper_x - 1.00, hopper_y - 0.75), 0.12)
 
+    def test_approved_gap_guides_dwa_through_open_corridor(self):
+        grid = np.zeros((100, 180), np.int8)
+        obj = controller(grid, pose=(1.0, 2.0, 0.0))
+        # Direct corridor at y=2.0 has moderate rock fringe; approved >90% gap sits slightly left at (2.1, 2.55)
+        grid[36:44, 38:52] = 70
+        obj.approved_gap = (2.1, 2.55, 95.0)
+        cmd = obj._adaptive_dwa((3.2, 2.0))
+        self.assertGreater(cmd.linear.x, 0.10)
+        self.assertGreater(cmd.angular.z, 0.05)
+
 
 class ScenarioTests(unittest.TestCase):
     def test_loaded_scenario_mass_and_resources(self):
@@ -398,6 +408,112 @@ class ScenarioTests(unittest.TestCase):
         for payload,friction in ((-1,1),(16,0),(float('nan'),1)):
             with self.assertRaises(ValueError):
                 prepare_world('missing','unused',payload,friction)
+
+    def test_conveyor_45_deg_tilt_joint_and_bridge_configured(self):
+        import xml.etree.ElementTree as ET
+        pkg_root = pathlib.Path(__file__).resolve().parents[1]
+        for sdf_rel in ('worlds/arena.sdf', 'models/caterpillar_rover/model.sdf'):
+            root = ET.parse(pkg_root / sdf_rel).getroot()
+            joint = root.find(".//model[@name='caterpillar_rover']/joint[@name='conveyor_joint']")
+            self.assertIsNotNone(joint, sdf_rel)
+            self.assertEqual(joint.attrib.get('type'), 'revolute')
+            upper = float(joint.findtext('.//limit/upper'))
+            self.assertAlmostEqual(upper, math.radians(45.0), places=3)
+            plugin = root.find(".//model[@name='caterpillar_rover']/plugin[@name='ignition::gazebo::systems::JointPositionController']")
+            self.assertIsNotNone(plugin, sdf_rel)
+            self.assertEqual(plugin.findtext('joint_name'), 'conveyor_joint')
+            self.assertEqual(plugin.findtext('topic'), 'conveyor/pos_cmd')
+        bridge_text = (pkg_root / 'config/ros_gz_bridge.yaml').read_text()
+        self.assertIn('conveyor/pos_cmd', bridge_text)
+
+    def test_mission_defaults_60s_excavation_and_45deg_tilt(self):
+        import rclpy
+        from mission_state_machine import MissionStateMachineNode
+        did_init = False
+        if not rclpy.ok():
+            rclpy.init()
+            did_init = True
+        node = MissionStateMachineNode()
+        try:
+            self.assertAlmostEqual(node.dig_duration_sec, 60.0)
+            self.assertAlmostEqual(node.max_conveyor_tilt_deg, 45.0)
+            self.assertEqual(node.conveyor_pos_pub.topic_name, '/conveyor/pos_cmd')
+
+            # Block direct East staging corridor (2.48, 0.75) -> (1.00, 0.75); node picks clear North/East-North pose
+            cm = np.zeros((100, 180), dtype=np.int8)
+            cm[11:19, 36:46] = 100  # rock blocking x=[1.80..2.30], y=[0.55..0.95]
+            node.costmap_np = cm
+            node.costmap_res = 0.05
+            node.rover_xy = (2.8, 1.8)
+            stage_xy, _, _ = node._compute_dump_approach()
+            self.assertTrue(stage_xy[0] > 2.08 or stage_xy[1] > 1.58)
+            self.assertTrue(node._line_clear_in_costmap(stage_xy, (node.berm_x, node.berm_y)))
+
+            # Verify blocked dig waypoint skipped and final 12s biases south-most open strip
+            dig_cm = np.zeros((100, 180), dtype=np.int8)
+            dig_cm[78:86, 152:162] = 100  # block (7.80, 4.10)
+            node.costmap_np = dig_cm
+            wps = [(8.15, 3.45), (7.80, 4.10), (8.25, 2.50), (7.80, 1.15)]
+            nxt_late = node._select_next_dig_wp(wps, 0, 8.15, 3.45, rem_dig_s=10.0)
+            self.assertEqual(wps[nxt_late], (7.80, 1.15))
+
+            # Verify Cycle 1 never requests route reuse, while Cycle 2+ requests & matches stored Cycle 1 route
+            import tempfile
+            from route_memory_manager import RouteMemoryManager, atomic_write_versioned_json
+            node.enable_route_memory = True
+            node.cycle = 1
+            seg_events = []
+            node.route_seg_pub = SimpleNamespace(publish=lambda m: seg_events.append(m.data))
+            node._emit_route_segment("start", "outbound", "empty", (7.62, 3.10))
+            import json as _json
+            ev1 = _json.loads(seg_events[-1])
+            self.assertFalse(ev1["reuse_allowed"])
+            self.assertEqual(node.route_memory_state, "FIRST_CYCLE_ROUTE_RECORDING")
+
+            node.cycle = 2
+            node._emit_route_segment("start", "outbound_berm", "empty", (7.80, 1.25))
+            ev2 = _json.loads(seg_events[-1])
+            self.assertTrue(ev2["reuse_allowed"])
+            self.assertEqual(node.route_memory_state, "ROUTE_LOADING")
+
+            with tempfile.TemporaryDirectory() as rdir:
+                # Plant a stale previous-mission best route on disk; Cycle 1/2 current_mission_only must ignore it
+                atomic_write_versioned_json(
+                    f"{rdir}/best_validated_route.json",
+                    {
+                        "map_id": "caterpillar_arena_9x5",
+                        "map_resolution_m": 0.05,
+                        "frame_id": "world",
+                        "segments": {
+                            "outbound": {
+                                "path": {
+                                    "mission_id": "mission_old",
+                                    "validation_status": "VALID",
+                                    "validated_waypoints": [{"x": 1.0, "y": 3.25}, {"x": 7.6, "y": 3.1}],
+                                },
+                                "metadata": {"map_id": "caterpillar_arena_9x5", "map_resolution_m": 0.05, "frame_id": "world"},
+                                "performance": {"cost_J": 1.0, "risk_score_R": 0.5, "min_clearance_m": 0.4, "mission_success": True},
+                            }
+                        },
+                    },
+                )
+                rm = RouteMemoryManager(storage_dir=rdir)
+                ok0, _, _ = rm.load_best_matching_route("outbound", (1.0, 3.25), (7.62, 3.10), current_mission_only=True)
+                self.assertFalse(ok0)
+                rm.start_segment("return", "loaded", 1, 100.0)
+                for idx_pt, (px_s, py_s) in enumerate(((7.80, 1.25), (5.20, 1.00), (2.48, 0.75))):
+                    rm.active_recorder.record_sample(
+                        px_s, py_s, math.pi, 100.0 + idx_pt * 4.0,
+                        0.5, 0.0, 0.5, 0.0, idx_pt, "flat_sand", 0.35, 0.0, 1.0, 0.005, 0.02,
+                    )
+                rm.complete_and_save_segment(end_time_s=112.0)
+                ok2, rec2, _ = rm.load_best_matching_route("outbound_berm", (1.38, 0.75), (7.80, 1.25), current_mission_only=True)
+                self.assertTrue(ok2)
+                self.assertTrue(rec2["path"]["route_id"].endswith("_rev"))
+        finally:
+            node.destroy_node()
+            if did_init and rclpy.ok():
+                rclpy.shutdown()
 
 if __name__ == '__main__':
     unittest.main()

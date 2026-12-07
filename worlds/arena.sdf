@@ -510,26 +510,7 @@
             </material>
           </visual>
     
-          <!-- Front Bucket Conveyor Chute (25 cm wide) + 5th Digging Motor -->
-          <collision name="conveyor_col">
-            <pose>0.300 0.0 0.255 0 -0.45 0</pose>
-            <geometry><box><size>0.360 0.250 0.090</size></box></geometry>
-          </collision>
-          <visual name="conveyor_vis">
-            <pose>0.300 0.0 0.255 0 -0.45 0</pose>
-            <geometry><box><size>0.360 0.250 0.090</size></box></geometry>
-            <material>
-              <ambient>0.18 0.42 0.68 1</ambient><diffuse>0.24 0.54 0.84 1</diffuse>
-              <pbr><metal><metalness>0.55</metalness><roughness>0.38</roughness></metal></pbr>
-            </material>
-          </visual>
-          <visual name="conveyor_drive_motor">
-            <pose>0.405 0.155 0.320 1.5708 0 0</pose>
-            <geometry><cylinder><radius>0.018</radius><length>0.095</length></cylinder></geometry>
-            <material><ambient>0.75 0.58 0.18 1</ambient><diffuse>0.88 0.70 0.24 1</diffuse></material>
-          </visual>
-    
-          <!-- Elevated Rigid Stereo Camera Mast Bridge (clears 25cm conveyor with 0 occlusion) -->
+          <!-- Elevated Rigid Stereo Camera Mast Bridge (clears hinged conveyor with 0 occlusion) -->
           <visual name="cam_mast_left">
             <pose>0.315 0.145 0.335 0 0.08 0</pose>
             <geometry><box><size>0.020 0.015 0.320</size></box></geometry>
@@ -824,6 +805,55 @@
           <child_frame_id>base_footprint</child_frame_id>
         </plugin>
     
+        <!-- Hinged Front Bucket Conveyor Chute (tilts 0..45 deg [0..0.7854 rad] for 1-min excavation) -->
+        <link name="conveyor_link">
+          <pose>0.178 0.0 0.210 0 -0.45 0</pose>
+          <inertial>
+            <pose>0.150 0 0 0 0 0</pose>
+            <mass>2.2</mass>
+            <inertia><ixx>0.015</ixx><ixy>0</ixy><ixz>0</ixz><iyy>0.030</iyy><iyz>0</iyz><izz>0.035</izz></inertia>
+          </inertial>
+          <collision name="conveyor_col">
+            <pose>0.230 0.0 0.0 0 0 0</pose>
+            <geometry><box><size>0.180 0.210 0.070</size></box></geometry>
+          </collision>
+          <visual name="conveyor_vis">
+            <pose>0.150 0.0 0.0 0 0 0</pose>
+            <geometry><box><size>0.340 0.210 0.080</size></box></geometry>
+            <material>
+              <ambient>0.18 0.42 0.68 1</ambient><diffuse>0.24 0.54 0.84 1</diffuse>
+              <pbr><metal><metalness>0.55</metalness><roughness>0.38</roughness></metal></pbr>
+            </material>
+          </visual>
+          <visual name="conveyor_drive_motor">
+            <pose>0.275 0.130 0.010 1.5708 0 0</pose>
+            <geometry><cylinder><radius>0.018</radius><length>0.085</length></cylinder></geometry>
+            <material><ambient>0.75 0.58 0.18 1</ambient><diffuse>0.88 0.70 0.24 1</diffuse></material>
+          </visual>
+        </link>
+        <joint name="conveyor_joint" type="revolute">
+          <parent>base_link</parent>
+          <child>conveyor_link</child>
+          <pose>0 0 0 0 0 0</pose>
+          <axis>
+            <xyz>0 1 0</xyz>
+            <limit><lower>-0.10</lower><upper>0.7854</upper><effort>40.0</effort><velocity>2.5</velocity></limit>
+            <dynamics><damping>1.5</damping><friction>0.2</friction></dynamics>
+          </axis>
+        </joint>
+
+        <plugin filename="libignition-gazebo-joint-position-controller-system.so" name="ignition::gazebo::systems::JointPositionController">
+          <joint_name>conveyor_joint</joint_name>
+          <topic>conveyor/pos_cmd</topic>
+          <p_gain>60.0</p_gain>
+          <i_gain>1.0</i_gain>
+          <d_gain>4.0</d_gain>
+          <i_max>5.0</i_max>
+          <i_min>-5.0</i_min>
+          <cmd_max>35.0</cmd_max>
+          <cmd_min>-35.0</cmd_min>
+        </plugin>
+
         <plugin filename="libignition-gazebo-joint-state-publisher-system.so" name="ignition::gazebo::systems::JointStatePublisher">
           <topic>joint_states</topic>
         </plugin>

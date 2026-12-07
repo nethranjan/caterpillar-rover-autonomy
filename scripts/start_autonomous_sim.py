@@ -111,10 +111,11 @@ def main() -> None:
     parser.add_argument("--berm-rel-x", type=float, default=1.00, help="Target berm X m from Starting Zone top-left (default 1.00)")
     parser.add_argument("--berm-rel-y", type=float, default=4.25, help="Target berm Y m down from Starting Zone top-left (default 4.25)")
     parser.add_argument("--deadline-sec", type=float, default=600.0, help="Run deadline seconds (600 Prelims / 900 Finale)")
+    parser.add_argument("--dig-duration-sec", type=float, default=60.0, help="Excavation digging duration seconds (default 60.0 = 1 min)")
     parser.add_argument("--max-cycles", type=int, default=2, help="Cycles to execute (0 = continuous until deadline)")
     parser.add_argument("--scan-aruco-lock", action="store_true", help="Rotate in Starting Zone until ArUco lock before launch")
-    parser.add_argument("--enable-route-memory", action="store_true", help="Opt in to validated saved-route reuse")
-    parser.add_argument("--disable-route-memory", action="store_true", help="Disable persistent route memory reuse (baseline planner)")
+    parser.add_argument("--enable-route-memory", action="store_true", help="Store Cycle 1 path and reuse it on Cycle 2+ (default enabled)")
+    parser.add_argument("--disable-route-memory", action="store_true", help="Disable Cycle 2+ saved-route reuse (always replan every cycle)")
     parser.add_argument("--keep-existing", action="store_true", help="Do not clean up stale simulation processes before starting")
     parser.add_argument("--payload-kg", type=float, default=0., help="Fixed hopper load for the whole stress-test run")
     parser.add_argument("--friction-scale", type=float, default=1., help="Rigid-contact friction sensitivity multiplier (0.2..1.5)")
@@ -239,16 +240,17 @@ def main() -> None:
         ("gap_confidence_evaluator.py", []),
         ("theta_star_adaptive_dwa_planner.py", [
             "-p", f"max_linear_speed:={args.max_speed}",
-            "-p", f"enable_route_memory:={'true' if args.enable_route_memory and not args.disable_route_memory else 'false'}",
+            "-p", f"enable_route_memory:={'false' if args.disable_route_memory else 'true'}",
         ]),
         ("mission_state_machine.py", [
             "-p", f"max_linear_speed:={args.max_speed}",
             "-p", f"berm_rel_x_m:={args.berm_rel_x}",
             "-p", f"berm_rel_y_m:={args.berm_rel_y}",
             "-p", f"deadline_sec:={args.deadline_sec}",
+            "-p", f"dig_duration_sec:={args.dig_duration_sec}",
             "-p", f"max_cycles:={args.max_cycles}",
             "-p", f"scan_for_aruco_lock:={'true' if args.scan_aruco_lock else 'false'}",
-            "-p", f"enable_route_memory:={'true' if args.enable_route_memory and not args.disable_route_memory else 'false'}",
+            "-p", f"enable_route_memory:={'false' if args.disable_route_memory else 'true'}",
         ]),
     ]
     for fname, extra_args in node_specs:

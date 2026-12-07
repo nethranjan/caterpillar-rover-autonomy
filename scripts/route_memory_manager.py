@@ -391,6 +391,7 @@ class RouteMemoryManager:
 
         self.mission_id = self._next_mission_id()
         self.active_recorder: Optional[ActiveSegmentRecorder] = None
+        self._session_segments: Dict[str, Dict[str, Any]] = {}
         self._mission_meta: Dict[str, Any] = {}
         self._mission_perf: Dict[str, Any] = {}
         self._perf_history: List[Dict[str, Any]] = []
@@ -476,7 +477,15 @@ class RouteMemoryManager:
         atomic_write_versioned_json(os.path.join(mdir, "metadata.json"), meta_summary)
         atomic_write_versioned_json(os.path.join(mdir, "performance.json"), perf_summary)
 
-        # Update best_validated_route.json with safety-guarded J comparison
+        # Cache validated segment for Cycle 2+ replay within this mission run
+        if path_doc.get("validation_status") == "VALID" and len(path_doc.get("validated_waypoints", [])) >= 2:
+            self._session_segments[rec.segment_type] = {
+                "path": path_doc,
+                "metadata": meta_doc,
+                "performance": perf_doc,
+            }
+
+        # Update best_validated_route.json with safety-guarded J comparison (fresh mission replaces stale runs)
         self._update_best_validated_route(rec.segment_type, path_doc, meta_doc, perf_doc, os.path.join(mdir, seg_file))
         return {"path": path_doc, "metadata": meta_doc, "performance": perf_doc}
 
@@ -527,7 +536,7 @@ class RouteMemoryManager:
 
         prev = cur_best.get("segments", {}).get(segment_type)
         accept = False
-        if prev is None:
+        if prev is None or prev.get("path", {}).get("mission_id") != self.mission_id:
             accept = bool(perf_doc.get("mission_success", False))
         else:
             prev_perf = prev.get("performance", {})
@@ -581,18 +590,24 @@ class RouteMemoryManager:
         segment_type: str,
         start_xy: Tuple[float, float],
         goal_xy: Tuple[float, float],
+        current_mission_only: bool = True,
     ) -> Tuple[bool, Optional[Dict[str, Any]], str]:
-        """Find best validated segment (direct or reversed validated return corridor) matching endpoints."""
-        best_path = self.best_route_path()
-        ok, data, reason = safe_load_versioned_json(best_path)
-        if not ok or data is None:
-            return False, None, reason
-        if data.get("map_id") != self.map_id or data.get("frame_id") != self.frame_id:
-            return False, None, "incompatible_map_or_frame"
-        if abs(float(data.get("map_resolution_m", 0.0)) - self.map_res_m) > 1e-4:
-            return False, None, "incompatible_resolution"
+        """Find best validated segment (direct or reversed Cycle 1 return corridor) matching endpoints."""
+        if current_mission_only:
+            segments = dict(self._session_segments)
+            if not segments:
+                return False, None, "no_cycle1_route_recorded"
+        else:
+            best_path = self.best_route_path()
+            ok, data, reason = safe_load_versioned_json(best_path)
+            if not ok or data is None:
+                return False, None, reason
+            if data.get("map_id") != self.map_id or data.get("frame_id") != self.frame_id:
+                return False, None, "incompatible_map_or_frame"
+            if abs(float(data.get("map_resolution_m", 0.0)) - self.map_res_m) > 1e-4:
+                return False, None, "incompatible_resolution"
+            segments = data.get("segments", {})
 
-        segments = data.get("segments", {})
         candidates: List[Tuple[float, str, Dict[str, Any], bool]] = []
         search_keys = [segment_type]
         if segment_type.startswith("outbound"):
@@ -618,20 +633,17 @@ class RouteMemoryManager:
                 continue
 
             # Forward match
-            d_fwd = math.hypot(float(wps[0]["x"]) - start_xy[0], float(wps[0]["y"]) - start_xy[1]) + math.hypot(
-                float(wps[-1]["x"]) - goal_xy[0], float(wps[-1]["y"]) - goal_xy[1]
-            )
-            if math.hypot(float(wps[0]["x"]) - start_xy[0], float(wps[0]["y"]) - start_xy[1]) <= 1.65 and math.hypot(
-                float(wps[-1]["x"]) - goal_xy[0], float(wps[-1]["y"]) - goal_xy[1]
-            ) <= 1.35:
-                candidates.append((d_fwd, key, seg, False))
+            d_s = math.hypot(float(wps[0]["x"]) - start_xy[0], float(wps[0]["y"]) - start_xy[1])
+            d_g = math.hypot(float(wps[-1]["x"]) - goal_xy[0], float(wps[-1]["y"]) - goal_xy[1])
+            if d_s <= 1.75 and d_g <= 1.50:
+                candidates.append((d_s + d_g, key, seg, False))
 
-            # Reverse validated return corridor as an outbound corridor from berm (Section 4/10 safe check)
+            # Reverse validated Cycle 1 return corridor as Cycle 2 outbound corridor from berm
             if key == "return" and segment_type.startswith("outbound"):
                 d_rev_s = math.hypot(float(wps[-1]["x"]) - start_xy[0], float(wps[-1]["y"]) - start_xy[1])
                 d_rev_g = math.hypot(float(wps[0]["x"]) - goal_xy[0], float(wps[0]["y"]) - goal_xy[1])
-                if d_rev_s <= 1.65 and d_rev_g <= 1.35:
-                    candidates.append((d_rev_s + d_rev_g + 0.25, key, seg, True))
+                if d_rev_s <= 1.75 and d_rev_g <= 1.50:
+                    candidates.append((d_rev_s + d_rev_g + 0.15, key, seg, True))
 
         if not candidates:
             return False, None, f"no_matching_corridor:{segment_type}"

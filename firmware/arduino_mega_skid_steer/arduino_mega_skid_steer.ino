@@ -50,7 +50,7 @@
 #define ESTOP_PIN         30
 #define ESTOP_ACTIVE_HIGH 1   // 1 if NC switch opens to HIGH on press; 0 if NO switch pulls LOW
 
-// Configure only after checking actual wiring and servo travel. -1 disables output.
+// Configure only after checking actual wiring and servo travel (0.0=stowed -> 1.0=45 deg dig tilt). -1 disables output.
 #define HINGE_SERVO_PIN -1
 #define HINGE_RAISED_US 0
 #define HINGE_LOWERED_US 0
