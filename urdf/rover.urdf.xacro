@@ -5,7 +5,7 @@
     - Wheelbase: 0.400 m (+/-0.200 m), Track width: 0.570 m (+/-0.285 m)
     - Cage wheels: 0.200 m diameter (r=0.100 m), 0.060 m width
     - Dual chassis decks: 0.620 m x 0.417 m at 0.122 m and 0.177 m height
-    - Front Bucket Conveyor + Rear Dump Hopper + Front Stereo Camera Pod (0.150 m baseline)
+    - Front Bucket Conveyor + Rear Dump Hopper + Conveyor-Side Stereo Camera Pod (0.250 m baseline)
     - Compliant with Page 3 Rule 9: NO GPS, NO compass, NO ultrasonic, NO pneumatic rubber tires.
   Replace placeholder masses/sensors once detailed rover specifications are provided.
 -->
@@ -27,10 +27,10 @@
   <xacro:property name="wheel_y_offset" value="0.285"/>
   <xacro:property name="wheel_mass" value="1.5"/>
 
-  <xacro:property name="stereo_x" value="0.340"/>
-  <xacro:property name="stereo_half_baseline" value="0.075"/>
-  <xacro:property name="stereo_z" value="0.495"/>
-  <xacro:property name="stereo_pitch" value="0.22"/>
+  <xacro:property name="stereo_x" value="0.370"/>
+  <xacro:property name="stereo_half_baseline" value="0.125"/>
+  <xacro:property name="stereo_z" value="0.255"/>
+  <xacro:property name="stereo_pitch" value="0.14"/>
 
   <!-- Materials -->
   <material name="alu_silver">
@@ -411,18 +411,18 @@
   <xacro:cage_wheel prefix="rear_left"   x_pos="${-wheel_x_offset}" y_pos="${wheel_y_offset}"/>
   <xacro:cage_wheel prefix="rear_right"  x_pos="${-wheel_x_offset}" y_pos="${-wheel_y_offset}"/>
 
-  <!-- Front Stereo Pair: 2x Waveshare OV9281 1MP Mono USB Camera in individual transparent acrylic boxes (0.150 m baseline) -->
+  <!-- Front Stereo Pair: 2x Waveshare OV9281 1MP Mono USB Camera in individual transparent acrylic boxes near conveyor (0.250 m baseline) -->
   <link name="stereo_left_link">
     <visual>
-      <geometry><box size="0.006 0.025 0.025"/></geometry>
+      <geometry><box size="0.006 0.024 0.024"/></geometry>
       <material name="sensor_dark"/>
     </visual>
     <visual>
       <origin xyz="0.002 0 0" rpy="0 0 0"/>
-      <geometry><box size="0.046 0.046 0.046"/></geometry>
+      <geometry><box size="0.036 0.036 0.036"/></geometry>
       <material name="acrylic_wall"/>
     </visual>
-    <xacro:box_inertia m="0.03" x="0.006" y="0.025" z="0.025"/>
+    <xacro:box_inertia m="0.03" x="0.006" y="0.024" z="0.024"/>
   </link>
   <joint name="stereo_left_joint" type="fixed">
     <parent link="base_link"/>
@@ -432,15 +432,15 @@
 
   <link name="stereo_right_link">
     <visual>
-      <geometry><box size="0.006 0.025 0.025"/></geometry>
+      <geometry><box size="0.006 0.024 0.024"/></geometry>
       <material name="sensor_dark"/>
     </visual>
     <visual>
       <origin xyz="0.002 0 0" rpy="0 0 0"/>
-      <geometry><box size="0.046 0.046 0.046"/></geometry>
+      <geometry><box size="0.036 0.036 0.036"/></geometry>
       <material name="acrylic_wall"/>
     </visual>
-    <xacro:box_inertia m="0.03" x="0.006" y="0.025" z="0.025"/>
+    <xacro:box_inertia m="0.03" x="0.006" y="0.024" z="0.024"/>
   </link>
   <joint name="stereo_right_joint" type="fixed">
     <parent link="base_link"/>

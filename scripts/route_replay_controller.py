@@ -77,6 +77,7 @@ class RouteReplayController:
         self.cur_idx: int = 0
         self._last_validation: Optional[RouteValidationResult] = None
         self._consec_dwa_fail: int = 0
+        self._halfway_goal_xy: Optional[Tuple[float, float]] = None
 
     def reset(self) -> None:
         self.active = False
@@ -87,6 +88,7 @@ class RouteReplayController:
         self.cur_idx = 0
         self._last_validation = None
         self._consec_dwa_fail = 0
+        self._halfway_goal_xy = None
 
     def activate_route(
         self,
@@ -112,6 +114,9 @@ class RouteReplayController:
         self.excavation_approach = path_doc.get("excavation_approach")
         self.dumping_approach = path_doc.get("dumping_approach")
         self.cur_idx = self._find_nearest_start_index(start_xy, wps)
+        h_split = path_doc.get("halfway_split_xy")
+        self._halfway_goal_xy = (float(h_split[0]), float(h_split[1])) if (isinstance(h_split, (list, tuple)) and len(h_split) >= 2) else None
+        eff_goal_xy = self._halfway_goal_xy if self._halfway_goal_xy is not None else goal_xy
         self._last_reval_s = now_s
         self._last_mode_switch_s = now_s
 
@@ -119,7 +124,7 @@ class RouteReplayController:
             waypoints=self.active_waypoints,
             metadata=self.metadata,
             start_xy=start_xy,
-            goal_xy=goal_xy,
+            goal_xy=eff_goal_xy,
             grid_np=grid_np,
             res_m=res_m,
             terrain_layers=terrain_layers,
@@ -137,7 +142,7 @@ class RouteReplayController:
             return self.mode, res.status
 
         if res.status == "PARTIALLY_VALID" and replan_fn is not None:
-            spliced_ok = self._apply_partial_splices(start_xy, goal_xy, res, replan_fn, grid_np, res_m, terrain_layers, loc_uncertainty_m)
+            spliced_ok = self._apply_partial_splices(start_xy, eff_goal_xy, res, replan_fn, grid_np, res_m, terrain_layers, loc_uncertainty_m)
             if spliced_ok:
                 self.active = True
                 self.mode = self.MODE_PARTIAL
@@ -391,6 +396,32 @@ class RouteReplayController:
         rx, ry, ryaw = rover_world
         wp_idx, cte = self._update_waypoint_progress((rx, ry))
 
+        # Halfway handoff during Cycle 1 return: stop replaying outbound reverse at midpoint and scan fresh to berm
+        if self._halfway_goal_xy is not None:
+            hx, hy = self._halfway_goal_xy
+            at_halfway = (rx <= hx + 0.18) or (math.hypot(hx - rx, hy - ry) <= 0.55) or (wp_idx >= len(self.active_waypoints) - 1 and math.hypot(hx - rx, hy - ry) <= 0.75)
+            if at_halfway:
+                self.active = False
+                self.mode = self.MODE_FULL
+                self.last_val_status = "VALID"
+                self.last_val_reason = "halfway_rescan_to_berm"
+                self._halfway_goal_xy = None
+                self._last_mode_switch_s = now_s
+                return ReplayStepOutput(
+                    mode=self.MODE_FULL,
+                    validation_status="VALID",
+                    validation_reason="halfway_rescan_to_berm",
+                    target_xy=goal_xy,
+                    active_path=[],
+                    waypoint_index=wp_idx,
+                    cross_track_error_m=round(cte, 3),
+                    heading_error_rad=0.0,
+                    speed_zone="GLOBAL_PLAN",
+                    recommended_speed_mps=requested_limit,
+                    use_global_planner=True,
+                )
+        eff_goal_xy = self._halfway_goal_xy if self._halfway_goal_xy is not None else goal_xy
+
         self._consec_dwa_fail = self._consec_dwa_fail + 1 if dwa_failed else 0
         persistent_dwa_fail = self._consec_dwa_fail >= 8
 
@@ -403,7 +434,7 @@ class RouteReplayController:
                 waypoints=self.active_waypoints,
                 metadata=self.metadata,
                 start_xy=(rx, ry),
-                goal_xy=goal_xy,
+                goal_xy=eff_goal_xy,
                 grid_np=grid_np,
                 res_m=res_m,
                 terrain_layers=terrain_layers,
@@ -460,7 +491,7 @@ class RouteReplayController:
                 import time
                 t0 = time.perf_counter()
                 spliced = self._apply_partial_splices(
-                    (rx, ry), goal_xy, val, replan_fn, grid_np, res_m, terrain_layers, loc_uncertainty_m
+                    (rx, ry), eff_goal_xy, val, replan_fn, grid_np, res_m, terrain_layers, loc_uncertainty_m
                 )
                 partial_ms = (time.perf_counter() - t0) * 1000.0
                 if spliced:
@@ -502,11 +533,11 @@ class RouteReplayController:
                     use_global_planner=True,
                 )
 
-        near_approach = math.hypot(goal_xy[0] - rx, goal_xy[1] - ry) <= 1.0
-        target_xy = self._select_lookahead_point((rx, ry), actual_vx, goal_xy, near_approach)
+        near_approach = math.hypot(eff_goal_xy[0] - rx, eff_goal_xy[1] - ry) <= 1.0
+        target_xy = self._select_lookahead_point((rx, ry), actual_vx, eff_goal_xy, near_approach)
         h_err = _norm_angle(math.atan2(target_xy[1] - ry, target_xy[0] - rx) - ryaw)
         zone, rec_speed = self._compute_adaptive_speed(
-            rover_world, goal_xy, slip_ratio, loc_uncertainty_m, requested_limit
+            rover_world, eff_goal_xy, slip_ratio, loc_uncertainty_m, requested_limit
         )
         poly = [(float(w["x"]), float(w["y"])) for w in self.active_waypoints[self.cur_idx:]]
 

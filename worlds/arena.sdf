@@ -510,20 +510,15 @@
             </material>
           </visual>
     
-          <!-- Elevated Rigid Stereo Camera Mast Bridge (clears hinged conveyor with 0 occlusion) -->
-          <visual name="cam_mast_left">
-            <pose>0.315 0.145 0.335 0 0.08 0</pose>
-            <geometry><box><size>0.020 0.015 0.320</size></box></geometry>
+          <!-- Compact Conveyor-Side Stereo Camera Brackets (250mm baseline: +/-0.125m, zero arch, clear of conveyor) -->
+          <visual name="cam_bracket_left">
+            <pose>0.335 0.125 0.215 0 0.55 0</pose>
+            <geometry><box><size>0.022 0.016 0.088</size></box></geometry>
             <material><ambient>0.25 0.28 0.32 1</ambient><diffuse>0.38 0.42 0.48 1</diffuse></material>
           </visual>
-          <visual name="cam_mast_right">
-            <pose>0.315 -0.145 0.335 0 0.08 0</pose>
-            <geometry><box><size>0.020 0.015 0.320</size></box></geometry>
-            <material><ambient>0.25 0.28 0.32 1</ambient><diffuse>0.38 0.42 0.48 1</diffuse></material>
-          </visual>
-          <visual name="cam_crossbar">
-            <pose>0.330 0.0 0.495 0 0 0</pose>
-            <geometry><box><size>0.022 0.305 0.016</size></box></geometry>
+          <visual name="cam_bracket_right">
+            <pose>0.335 -0.125 0.215 0 0.55 0</pose>
+            <geometry><box><size>0.022 0.016 0.088</size></box></geometry>
             <material><ambient>0.25 0.28 0.32 1</ambient><diffuse>0.38 0.42 0.48 1</diffuse></material>
           </visual>
     
@@ -557,26 +552,26 @@
           <visual name="nav_arrow_3_fwd_shaft"><pose>-0.040 0.000 0.182 0 0 0</pose><geometry><box><size>0.110 0.016 0.003</size></box></geometry><material><ambient>0.10 0.75 0.25 1</ambient><diffuse>0.15 0.90 0.30 1</diffuse></material></visual>
           <visual name="nav_arrow_3_fwd_head"><pose>0.025 0.000 0.182 0 0 0.7854</pose><geometry><box><size>0.030 0.030 0.003</size></box></geometry><material><ambient>0.10 0.75 0.25 1</ambient><diffuse>0.15 0.90 0.30 1</diffuse></material></visual>
     
-          <!-- Front Stereo Pair: 2x Waveshare OV9281 in individual transparent acrylic boxes (150mm baseline: +/-0.075m, z=0.495m) -->
+          <!-- Front Stereo Pair: 2x Waveshare OV9281 in individual transparent acrylic boxes near conveyor (250mm baseline: +/-0.125m, z=0.255m) -->
           <visual name="ov9281_left_pcb">
-            <pose>0.335 0.075 0.495 0 0.22 0</pose>
-            <geometry><box><size>0.006 0.025 0.025</size></box></geometry>
+            <pose>0.365 0.125 0.255 0 0.14 0</pose>
+            <geometry><box><size>0.006 0.024 0.024</size></box></geometry>
             <material><ambient>0.08 0.10 0.14 1</ambient><diffuse>0.12 0.14 0.18 1</diffuse></material>
           </visual>
           <visual name="ov9281_left_lens">
-            <pose>0.345 0.075 0.493 0 1.7908 0</pose>
-            <geometry><cylinder><radius>0.007</radius><length>0.016</length></cylinder></geometry>
+            <pose>0.375 0.125 0.254 0 1.7108 0</pose>
+            <geometry><cylinder><radius>0.007</radius><length>0.015</length></cylinder></geometry>
             <material><ambient>0.04 0.04 0.05 1</ambient><diffuse>0.08 0.08 0.10 1</diffuse></material>
           </visual>
           <visual name="ov9281_left_acrylic_box">
-            <pose>0.342 0.075 0.495 0 0.22 0</pose>
-            <geometry><box><size>0.046 0.046 0.046</size></box></geometry>
+            <pose>0.372 0.125 0.255 0 0.14 0</pose>
+            <geometry><box><size>0.036 0.036 0.036</size></box></geometry>
             <transparency>0.78</transparency>
             <cast_shadows>false</cast_shadows>
             <material><ambient>0.35 0.80 0.98 0.25</ambient><diffuse>0.55 0.88 1.0 0.22</diffuse><specular>0.7 0.7 0.7 1</specular></material>
           </visual>
           <sensor name="ov9281_left" type="camera">
-            <pose>0.340 0.075 0.495 0 0.22 0</pose>
+            <pose>0.370 0.125 0.255 0 0.14 0</pose>
             <topic>ov9281_left/image_raw</topic>
             <update_rate>10</update_rate>
             <ignition_frame_id>stereo_left_link</ignition_frame_id>
@@ -590,24 +585,24 @@
           </sensor>
     
           <visual name="ov9281_right_pcb">
-            <pose>0.335 -0.075 0.495 0 0.22 0</pose>
-            <geometry><box><size>0.006 0.025 0.025</size></box></geometry>
+            <pose>0.365 -0.125 0.255 0 0.14 0</pose>
+            <geometry><box><size>0.006 0.024 0.024</size></box></geometry>
             <material><ambient>0.08 0.10 0.14 1</ambient><diffuse>0.12 0.14 0.18 1</diffuse></material>
           </visual>
           <visual name="ov9281_right_lens">
-            <pose>0.345 -0.075 0.493 0 1.7908 0</pose>
-            <geometry><cylinder><radius>0.007</radius><length>0.016</length></cylinder></geometry>
+            <pose>0.375 -0.125 0.254 0 1.7108 0</pose>
+            <geometry><cylinder><radius>0.007</radius><length>0.015</length></cylinder></geometry>
             <material><ambient>0.04 0.04 0.05 1</ambient><diffuse>0.08 0.08 0.10 1</diffuse></material>
           </visual>
           <visual name="ov9281_right_acrylic_box">
-            <pose>0.342 -0.075 0.495 0 0.22 0</pose>
-            <geometry><box><size>0.046 0.046 0.046</size></box></geometry>
+            <pose>0.372 -0.125 0.255 0 0.14 0</pose>
+            <geometry><box><size>0.036 0.036 0.036</size></box></geometry>
             <transparency>0.78</transparency>
             <cast_shadows>false</cast_shadows>
             <material><ambient>0.35 0.80 0.98 0.25</ambient><diffuse>0.55 0.88 1.0 0.22</diffuse><specular>0.7 0.7 0.7 1</specular></material>
           </visual>
           <sensor name="ov9281_right" type="camera">
-            <pose>0.340 -0.075 0.495 0 0.22 0</pose>
+            <pose>0.370 -0.125 0.255 0 0.14 0</pose>
             <topic>ov9281_right/image_raw</topic>
             <update_rate>10</update_rate>
             <ignition_frame_id>stereo_right_link</ignition_frame_id>

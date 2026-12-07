@@ -29,12 +29,11 @@ ARENA_LENGTH_X = 9.0   # m (2.0 Starting/Construction + 5.5 Obstacle + 1.5 Excav
 ARENA_WIDTH_Y = 5.0    # m (1.5 Construction + 3.5 Starting on the left side)
 SAND_DEPTH_Z = 0.30    # m (~30 cm depth of tilled, dry sand)
 
-# Fixed craters: (x_m, y_m, diameter_m, depth_m, rim_height_m)
+# Fixed craters: (x_m, y_m, diameter_m, depth_m, rim_height_m) — Excavation Zone (x >= 7.5m) has no craters
 CRATERS = [
     (4.00, 4.25, 0.50, 0.14, 0.028),  # Obstacle Zone top ("50cm crater" on diagram)
     (3.90, 2.40, 0.48, 0.12, 0.024),  # Obstacle Zone mid-left
     (5.95, 3.45, 0.44, 0.10, 0.020),  # Obstacle Zone right
-    (8.15, 2.40, 0.45, 0.10, 0.020),  # Excavation Zone crater shown on diagram
 ]
 
 # Fixed boulders: (stem, radius_xy_m, height_z_m, seed)

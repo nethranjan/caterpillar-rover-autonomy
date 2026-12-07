@@ -81,6 +81,7 @@ class ObstacleGapMapperNode(Node):
         self.observed = np.zeros((self.ny, self.nx), dtype=bool)
         self.plane_slope = np.zeros((self.ny, self.nx), dtype=np.float32)
         self.last_tof_hit_s = np.full((self.ny, self.nx), -100.0, dtype=np.float32)
+        self.last_cam_obs_s = np.full((self.ny, self.nx), -100.0, dtype=np.float32)
         self.last_cloud_stamp = None
         self.last_cloud_rx_s: float = -10.0
         self.last_tof_stamp = None
@@ -250,6 +251,11 @@ class ObstacleGapMapperNode(Node):
         r_meas = max(vals)
         eff_pitch = max(0.20, 0.55 + self.rover_pitch)
         r_flat_expected = 0.115 / math.sin(eff_pitch)
+        # Excavation Zone (x >= 7.45m) has no craters; ignore crater IR triggers there
+        rx, ry, ryaw = self.rover_world
+        hit_wx = rx + math.cos(ryaw) * (0.32 + r_meas * math.cos(eff_pitch)) - math.sin(ryaw) * y_mount
+        if hit_wx >= 7.45:
+            return
         if r_meas > r_flat_expected + 0.095:
             horiz = r_meas * math.cos(eff_pitch)
             self._inject_world_hit(0.32 + horiz, y_mount, -0.10, +1.05)
@@ -339,6 +345,14 @@ class ObstacleGapMapperNode(Node):
                 last_tof_hit = getattr(self, "last_tof_hit_s", None)
                 if last_tof_hit is not None:
                     last_tof_hit[uy, ux] = now_s
+                last_cam_obs = getattr(self, "last_cam_obs_s", None)
+                if last_cam_obs is not None:
+                    # Simultaneous Camera+ToF agreement confirms real obstacle in 1 scan for faster detour
+                    agree = (now_s - last_cam_obs[uy, ux]) < 0.85
+                    if np.any(agree):
+                        np.add.at(self.log_odds, (uy[agree], ux[agree]), 0.80 * turn_scale)
+                        np.clip(self.log_odds, -4.0, 6.0, out=self.log_odds)
+                        np.add.at(self.hit_count, (uy[agree], ux[agree]), 1)
 
     def _mark_free_rays(self, rx: float, ry: float, ryaw: float,
                         wx: np.ndarray, wy: np.ndarray,
@@ -465,14 +479,25 @@ class ObstacleGapMapperNode(Node):
         # Downweight updates slightly during very fast spins to prevent blur
         turn_scale = 0.55 if abs(wz_at_t) > 0.70 else 1.0
 
-        is_obs = (wh > 0.065) | (wh < -0.042)
+        # Excavation Zone (wx >= 7.45m) has no craters; only flag negative depressions in Obstacle Zone
+        is_obs = (wh > 0.065) | ((wh < -0.042) & (wx < 7.45))
         if np.any(is_obs):
-            np.add.at(self.log_odds, (iy[is_obs], ix[is_obs]), 0.85 * turn_scale * wconf[is_obs])
+            iy_o, ix_o = iy[is_obs], ix[is_obs]
+            np.add.at(self.log_odds, (iy_o, ix_o), 0.85 * turn_scale * wconf[is_obs])
             # EMA elevation update for occupied hits
-            self.ema_z[iy[is_obs], ix[is_obs]] = (
-                0.35 * wh[is_obs] + 0.65 * self.ema_z[iy[is_obs], ix[is_obs]]
+            self.ema_z[iy_o, ix_o] = (
+                0.35 * wh[is_obs] + 0.65 * self.ema_z[iy_o, ix_o]
             )
-            np.add.at(self.hit_count, (iy[is_obs], ix[is_obs]), 1)
+            np.add.at(self.hit_count, (iy_o, ix_o), 1)
+            last_cam_obs = getattr(self, "last_cam_obs_s", None)
+            if last_cam_obs is not None:
+                last_cam_obs[iy_o, ix_o] = now_s
+            last_tof_hit = getattr(self, "last_tof_hit_s", None)
+            if last_tof_hit is not None:
+                agree_c = (now_s - last_tof_hit[iy_o, ix_o]) < 0.85
+                if np.any(agree_c):
+                    np.add.at(self.log_odds, (iy_o[agree_c], ix_o[agree_c]), 0.80 * turn_scale)
+                    np.add.at(self.hit_count, (iy_o[agree_c], ix_o[agree_c]), 1)
 
         is_gnd = ~is_obs
         if np.any(is_gnd):
@@ -526,7 +551,10 @@ class ObstacleGapMapperNode(Node):
             bh = int(stats[lbl, cv2.CC_STAT_HEIGHT])
             x1, y1 = x0 + bw, y0 + bh
             mask = (labels[y0:y1, x0:x1] == lbl)
-            if np.any(tof_confirmed[y0:y1, x0:x1][mask]):
+            last_cam_obs = getattr(self, "last_cam_obs_s", None)
+            has_tof = bool(np.any(tof_confirmed[y0:y1, x0:x1][mask]))
+            has_cam = bool(last_cam_obs is not None and np.any((now_s - last_cam_obs[y0:y1, x0:x1][mask]) < 1.2))
+            if has_tof:
                 min_area = 1
             elif tof_only:
                 min_area = 2
@@ -555,6 +583,7 @@ class ObstacleGapMapperNode(Node):
                 "dist_m": math.hypot(mx - rx, my - ry),
                 "hits": hits,
                 "type": "crater" if is_crater else "rock",
+                "dual_confirmed": bool(has_tof and has_cam),
             })
 
         return clusters, obs_binary
@@ -713,6 +742,7 @@ class ObstacleGapMapperNode(Node):
                 "rock_a": {"x": a["x"], "y": a["y"], "dist_m": a["dist_m"]},
                 "rock_b": {"x": b["x"], "y": b["y"], "dist_m": b["dist_m"]},
                 "support_hits": min(a["hits"], b["hits"]),
+                "dual_confirmed": bool(a.get("dual_confirmed", False) or b.get("dual_confirmed", False)),
             })
 
         payload = {

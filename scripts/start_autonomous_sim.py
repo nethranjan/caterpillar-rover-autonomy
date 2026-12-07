@@ -202,7 +202,7 @@ def main() -> None:
     if hasattr(signal, "SIGHUP"):
         signal.signal(signal.SIGHUP, cleanup)
 
-    print("Launching Ignition Gazebo 6 (arena + Intel i3 150mm stereo rover)...")
+    print("Launching Ignition Gazebo 6 (arena + Intel i3 250mm stereo + ToF rover)...")
     gz_cmd = ["ign", "gazebo", "-r", world_file]
     if args.headless:
         gz_cmd = ["ign", "gazebo", "-s", "-r", world_file]

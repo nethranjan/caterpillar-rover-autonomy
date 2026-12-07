@@ -108,11 +108,11 @@ class StereoDepthCalibratorNode(Node):
 
         self.declare_parameter("opencv_threads", 1)
         self.declare_parameter("calibration_file", "")
-        self.declare_parameter("baseline_m", 0.150)
-        self.declare_parameter("cam_mount_x", 0.340)
-        self.declare_parameter("cam_mount_y_left", 0.075)
-        self.declare_parameter("cam_mount_z", 0.495)
-        self.declare_parameter("cam_pitch_rad", 0.22)
+        self.declare_parameter("baseline_m", 0.250)
+        self.declare_parameter("cam_mount_x", 0.370)
+        self.declare_parameter("cam_mount_y_left", 0.125)
+        self.declare_parameter("cam_mount_z", 0.255)
+        self.declare_parameter("cam_pitch_rad", 0.14)
         self.declare_parameter("min_depth_m", 0.32)
         self.declare_parameter("max_depth_m", 4.50)
         self.declare_parameter("process_width", 320)
@@ -186,8 +186,8 @@ class StereoDepthCalibratorNode(Node):
         self._plane_normal = np.array([0.0, 0.0, 1.0], dtype=np.float32)
         self._plane_d = 0.0
 
-        # StereoSGBM-3WAY tuned for i3 CPU (320x180, numDisparities=64 -> min range 0.31m)
-        self.num_disparities = 64
+        # StereoSGBM-3WAY tuned for i3 CPU (320x180, B=250mm, numDisparities=80 -> min range 0.42m, 1.67x depth precision)
+        self.num_disparities = 80
         block_size = 5
         self.sgbm_left = cv2.StereoSGBM_create(
             minDisparity=0,
@@ -492,8 +492,8 @@ class StereoDepthCalibratorNode(Node):
         y_base = self.cam_y + y_r
         z_base = self.cam_z - sp * x_link + cp * z_r
 
-        # Reject points on the rover's own front conveyor/chassis (x_base <= 0.52 m) or out-of-height bounds
-        keep = (x_base > 0.52) & (z_base > -0.22) & (z_base < 0.55)
+        # Reject points on the rover's own front conveyor/chassis (x_base <= 0.50 m) or out-of-height bounds
+        keep = (x_base > 0.50) & (z_base > -0.22) & (z_base < 0.55)
         if not np.any(keep):
             return
         pts_xyz = np.stack([x_base[keep], y_base[keep], z_base[keep]], axis=-1).astype(np.float32)

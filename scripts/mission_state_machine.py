@@ -197,7 +197,8 @@ class MissionStateMachineNode(Node):
             if m in (
                 "FIRST_CYCLE_ROUTE_RECORDING", "ROUTE_LOADING", "ROUTE_VALIDATION",
                 "ROUTE_REPLAY", "PARTIAL_REPLANNING", "FULL_REPLANNING",
-                "ROUTE_RECOVERY", "ROUTE_SAVING", "ROUTE_COMPLETED"
+                "ROUTE_RECOVERY", "ROUTE_SAVING", "ROUTE_COMPLETED",
+                "HALFWAY_RETURN_REPLAY", "HALFWAY_RESCAN_TO_BERM",
             ):
                 self.route_memory_state = m
         except Exception:
@@ -211,13 +212,16 @@ class MissionStateMachineNode(Node):
         goal_xy: Optional[Tuple[float, float]] = None,
         approach: Optional[dict] = None,
     ) -> None:
-        reuse_allowed = bool(self.enable_route_memory and self.cycle >= 2)
+        halfway_ret = bool(self.enable_route_memory and self.cycle == 1 and segment_type == "return")
+        reuse_allowed = bool(self.enable_route_memory and (self.cycle >= 2 or halfway_ret))
+        reuse_mode = "HALFWAY_REVERSE_OUTBOUND" if halfway_ret else ("FULL_REPLAY" if (self.enable_route_memory and self.cycle >= 2) else "NONE")
         payload = {
             "event": event,
             "segment_type": segment_type,
             "payload_state": payload_state,
             "cycle": self.cycle,
             "reuse_allowed": reuse_allowed,
+            "reuse_mode": reuse_mode,
         }
         if goal_xy is not None:
             payload["goal_xy"] = [round(float(goal_xy[0]), 3), round(float(goal_xy[1]), 3)]
@@ -230,7 +234,12 @@ class MissionStateMachineNode(Node):
         msg.data = json.dumps(payload)
         self.route_seg_pub.publish(msg)
         if event == "start":
-            self.route_memory_state = "ROUTE_LOADING" if reuse_allowed else "FIRST_CYCLE_ROUTE_RECORDING"
+            if halfway_ret:
+                self.route_memory_state = "HALFWAY_RETURN_REPLAY"
+            elif reuse_allowed:
+                self.route_memory_state = "ROUTE_LOADING"
+            else:
+                self.route_memory_state = "FIRST_CYCLE_ROUTE_RECORDING"
         elif event == "complete":
             self.route_memory_state = "ROUTE_SAVING"
         elif event == "abort":
@@ -563,14 +572,15 @@ class MissionStateMachineNode(Node):
             tx_exc, ty_exc = self._safe_goal(max(7.58, min(8.20, c1x)), max(0.75, min(4.25, c1y)))
         else:
             tx_exc, ty_exc = self._safe_goal(7.62, max(0.65, min(4.35, base_entry_y + self._recovery_offset_y)))
+        # Longitudinal parallel straight-line N/S trench lanes (fresh undisturbed sand per pass, zero craters)
         if self.cycle % 2 == 1:
-            dig_wps_raw = [(8.15, 3.45), (7.80, 4.10), (8.25, 2.50), (7.80, 1.15)]
+            dig_wps_raw = [(7.82, 4.18), (8.18, 4.18), (8.18, 0.90), (8.52, 0.90), (8.52, 4.18), (7.82, 0.90)]
         else:
-            dig_wps_raw = [(8.25, 3.25), (7.82, 1.25), (8.20, 2.55), (7.82, 4.15)]
+            dig_wps_raw = [(7.98, 4.18), (8.34, 4.18), (8.34, 0.90), (8.62, 0.90), (8.62, 4.18), (7.98, 0.90)]
         dig_wps = []
         for wx_r, wy_r in dig_wps_raw:
             wp = self._safe_goal(wx_r, wy_r)
-            dig_wps.append((max(7.58, min(8.32, wp[0])), max(0.75, min(4.25, wp[1]))))
+            dig_wps.append((max(7.58, min(8.62, wp[0])), max(0.75, min(4.25, wp[1]))))
         ret_entry_y = max(0.50, min(1.35, self.berm_y + 0.10))
         out_seg_type = "outbound" if self.cycle == 1 else "outbound_berm"
 
@@ -626,24 +636,53 @@ class MissionStateMachineNode(Node):
                 ds_step = 0.0
             self.dig_prev_xy = (rx, ry)
 
-            # Slip- & power-modulated shallow skim + momentary anti-bog relief
+            if self.dig_leg_t0_ns is None:
+                self.dig_leg_t0_ns = now_ns
+            leg_elapsed = (now_ns - self.dig_leg_t0_ns) * 1e-9
+            leg_prog = math.hypot(rx - self._dig_leg_start_xy[0], ry - self._dig_leg_start_xy[1])
+            cur_dig_wp = dig_wps[self.dig_stage % len(dig_wps)]
+            rem_dig_s = max(0.0, self.dig_duration_sec - state_elapsed)
+            leg_stalled = (leg_elapsed >= 4.0 and leg_prog < 0.12)
+            if math.hypot(cur_dig_wp[0] - rx, cur_dig_wp[1] - ry) < 0.35 or leg_elapsed >= 19.0 or leg_stalled:
+                self.dig_stage = self._select_next_dig_wp(dig_wps, self.dig_stage, rx, ry, rem_dig_s)
+                self.dig_leg_t0_ns = now_ns
+                self._dig_leg_start_xy = (rx, ry)
+                cur_dig_wp = dig_wps[self.dig_stage]
+
+            cur_yaw_err = abs(math.atan2(
+                math.sin(math.atan2(cur_dig_wp[1] - ry, cur_dig_wp[0] - rx) - self.rover_yaw),
+                math.cos(math.atan2(cur_dig_wp[1] - ry, cur_dig_wp[0] - rx) - self.rover_yaw),
+            ))
+
+            # Max-sand conveyor method:
+            # 1) Turn relief (shallow 0.35 lift during >20 deg lane-change pivots)
+            # 2) Steady optimal feed (0.21 m/s) at full 45 deg scoop & 100% belt speed on straight passes
+            # 3) Anti-bog pulse relief on excessive slip/current
+            # 4) Final 3.5 s sweep-and-pack lift while running belt at 100% duty
             if self.slip_ratio >= 0.52 or self.power_amps >= 29.0:
                 self._dig_bog_until_s = now_s + 1.4
-            if now_s < self._dig_bog_until_s:
+
+            if rem_dig_s <= 3.5:
+                dig_speed = 0.08
+                target_angle = max(0.0, rem_dig_s / 3.5) * 0.65
+            elif now_s < self._dig_bog_until_s:
                 dig_speed = 0.15
                 target_angle = 0.38
-            elif self.slip_ratio < 0.16 and self.power_amps < 22.0:
-                dig_speed = min(self.max_speed, 0.28)
+            elif cur_yaw_err > 0.35:
+                dig_speed = 0.12
+                target_angle = 0.35
+            elif self.slip_ratio < 0.18 and self.power_amps < 22.0:
+                dig_speed = min(self.max_speed, 0.21)
                 target_angle = 1.00
-            elif self.slip_ratio < 0.36 and self.power_amps < 26.0:
-                alpha = (self.slip_ratio - 0.16) / 0.20
-                dig_speed = 0.28 - 0.10 * alpha
-                target_angle = 1.00 - 0.18 * alpha
+            elif self.slip_ratio < 0.38 and self.power_amps < 26.0:
+                alpha = (self.slip_ratio - 0.18) / 0.20
+                dig_speed = 0.21 - 0.05 * alpha
+                target_angle = 1.00 - 0.12 * alpha
             else:
                 dig_speed = 0.14
-                target_angle = 0.62
+                target_angle = 0.72
 
-            # Smooth 1.0 s hinge lower ramp so conveyor reaches up to 45 deg without impact spikes
+            # Smooth 1.0 s hinge lower ramp so conveyor engages up to 45 deg cleanly
             dig_angle = min(1.0, max(0.25, state_elapsed)) * target_angle
 
             self.last_dig_speed = dig_speed
@@ -652,18 +691,6 @@ class MissionStateMachineNode(Node):
             dist_fill = min(100.0, (self.trench_len_m / 6.0) * 100.0)
             self.hopper_fill_pct = min(100.0, max(self.hopper_fill_pct, 0.75 * time_fill + 0.25 * dist_fill))
 
-            if self.dig_leg_t0_ns is None:
-                self.dig_leg_t0_ns = now_ns
-            leg_elapsed = (now_ns - self.dig_leg_t0_ns) * 1e-9
-            leg_prog = math.hypot(rx - self._dig_leg_start_xy[0], ry - self._dig_leg_start_xy[1])
-            cur_dig_wp = dig_wps[self.dig_stage % len(dig_wps)]
-            leg_stalled = (leg_elapsed >= 3.5 and leg_prog < 0.14)
-            if math.hypot(cur_dig_wp[0] - rx, cur_dig_wp[1] - ry) < 0.42 or leg_elapsed >= 9.0 or leg_stalled:
-                rem_dig_s = max(0.0, self.dig_duration_sec - state_elapsed)
-                self.dig_stage = self._select_next_dig_wp(dig_wps, self.dig_stage, rx, ry, rem_dig_s)
-                self.dig_leg_t0_ns = now_ns
-                self._dig_leg_start_xy = (rx, ry)
-                cur_dig_wp = dig_wps[self.dig_stage]
             self._send_command(cur_dig_wp[0], cur_dig_wp[1], dig_speed, "DIG_HIGH_TORQUE", 1.0, False, dig_angle)
 
             if state_elapsed >= self.dig_duration_sec:

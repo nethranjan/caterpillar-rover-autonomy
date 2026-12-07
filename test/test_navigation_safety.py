@@ -385,6 +385,57 @@ class ProductionSafetyTests(unittest.TestCase):
         self.assertGreater(cmd.linear.x, 0.10)
         self.assertGreater(cmd.angular.z, 0.05)
 
+    def test_straight_line_dig_and_no_excavation_craters(self):
+        from generate_arena_meshes import sand_height
+        self.assertGreater(sand_height(8.15, 2.40), 0.27)
+        self.assertLess(sand_height(4.00, 4.25), 0.20)
+
+        grid = np.zeros((100, 180), np.int8)
+        obj = controller(grid, pose=(8.18, 3.80, -0.5 * math.pi))
+        obj.torque_profile = 'DIG_HIGH_TORQUE'
+        obj.speed_limit = 0.21
+        obj._straight_line_dig_cmd = MethodType(ThetaStarAdaptiveDwaNode._straight_line_dig_cmd, obj)
+        cmd1 = obj._straight_line_dig_cmd((8.18, 0.90))
+        self.assertAlmostEqual(cmd1.linear.x, 0.128, places=3)
+        cmd = obj._straight_line_dig_cmd((8.18, 0.90))
+        self.assertGreater(cmd.linear.x, 0.18)
+        self.assertLess(abs(cmd.angular.z), 0.05)
+
+    def test_simultaneous_camera_and_tof_consensus_confirms_rock(self):
+        from sensor_msgs.msg import LaserScan, PointCloud2, PointField
+        shape = (100, 180)
+        obj = SimpleNamespace(
+            RES_M=.05, nx=180, ny=100, ARENA_W_M=9.0, ARENA_H_M=5.0,
+            max_scan_range=4.5, clear_free_space=False, enforce_bounds=True,
+            rover_world=(1.5, 2.5, 0.0), rover_pitch=0.0, rover_roll=0.0, rover_wz=0.0,
+            _pose_history=[(5.0, 1.5, 2.5, 0.0, 0.0)],
+            camera_cal_failed=False, camera_degraded=False, _cloud_fresh=True,
+            last_cloud_stamp=None, last_cloud_rx_s=5.0, last_tof_stamp=None, last_tof_rx_s=5.0,
+            log_odds=np.zeros(shape, np.float32), ema_z=np.zeros(shape, np.float32),
+            plane_slope=np.zeros(shape, np.float32), hit_count=np.zeros(shape, np.int32),
+            observed=np.zeros(shape, bool),
+            last_tof_hit_s=np.full(shape, -100.0, np.float32),
+            last_cam_obs_s=np.full(shape, -100.0, np.float32),
+            get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=5_000_000_000)),
+        )
+        obj._stamp_sec = ObstacleGapMapperNode._stamp_sec
+        obj._interpolate_pose = MethodType(ObstacleGapMapperNode._interpolate_pose, obj)
+        obj._cluster_obstacles = MethodType(ObstacleGapMapperNode._cluster_obstacles, obj)
+
+        # Single camera cloud hit (1 point at base_x=2.303, base_y=+0.158 -> world (3.803, 2.658))
+        pts = np.array([[2.303, 0.158, 0.18, 1.0, 0.18, 0.0]], dtype=np.float32)
+        cloud = PointCloud2(width=1, height=1, point_step=24, row_step=24, is_dense=True, data=pts.tobytes())
+        cloud.header.stamp = Time(sec=5)
+        ObstacleGapMapperNode._on_cloud(obj, cloud)
+
+        # Single ToF scan hitting the exact same rock cell (range 2.015 from 0.288 -> x_base=2.303)
+        scan = LaserScan(angle_min=0.0, angle_increment=0.01, range_min=0.04, range_max=4.0, ranges=[2.015])
+        scan.header.stamp = Time(sec=5)
+        ObstacleGapMapperNode._on_tof(obj, scan, 0.288, +0.158, 0.140, 0.0, 4.00)
+
+        clusters, _ = obj._cluster_obstacles()
+        self.assertTrue(any(c.get("dual_confirmed") and math.hypot(c["x"] - 3.803, c["y"] - 2.658) < 0.25 for c in clusters))
+
 
 class ScenarioTests(unittest.TestCase):
     def test_loaded_scenario_mass_and_resources(self):
@@ -423,8 +474,20 @@ class ScenarioTests(unittest.TestCase):
             self.assertIsNotNone(plugin, sdf_rel)
             self.assertEqual(plugin.findtext('joint_name'), 'conveyor_joint')
             self.assertEqual(plugin.findtext('topic'), 'conveyor/pos_cmd')
+            # Arch mast removed and cameras placed near conveyor with 250 mm baseline
+            self.assertIsNone(root.find(".//model[@name='caterpillar_rover']/link[@name='base_link']/visual[@name='cam_crossbar']"), sdf_rel)
+            cam_l = root.find(".//model[@name='caterpillar_rover']/link[@name='base_link']/sensor[@name='ov9281_left']/pose")
+            cam_r = root.find(".//model[@name='caterpillar_rover']/link[@name='base_link']/sensor[@name='ov9281_right']/pose")
+            lx, ly, lz = [float(v) for v in cam_l.text.split()[:3]]
+            rx_c, ry_c, rz_c = [float(v) for v in cam_r.text.split()[:3]]
+            self.assertAlmostEqual(abs(ly - ry_c), 0.250, places=3)
+            self.assertLess(lz, 0.30)
+            self.assertGreater(lx, 0.34)
         bridge_text = (pkg_root / 'config/ros_gz_bridge.yaml').read_text()
         self.assertIn('conveyor/pos_cmd', bridge_text)
+        import yaml as _yaml
+        calib_cfg = _yaml.safe_load((pkg_root / 'config/ov9281_stereo_calib.yaml').read_text())
+        self.assertAlmostEqual(float(calib_cfg['baseline_m']), 0.250, places=3)
 
     def test_mission_defaults_60s_excavation_and_45deg_tilt(self):
         import rclpy
@@ -475,6 +538,39 @@ class ScenarioTests(unittest.TestCase):
             ev2 = _json.loads(seg_events[-1])
             self.assertTrue(ev2["reuse_allowed"])
             self.assertEqual(node.route_memory_state, "ROUTE_LOADING")
+
+            # Verify Cycle 1 return uses HALFWAY_REVERSE_OUTBOUND then switches to scan-to-berm at midpoint
+            node.cycle = 1
+            node._emit_route_segment("start", "return", "loaded", (2.48, 0.75))
+            ev_c1_ret = _json.loads(seg_events[-1])
+            self.assertTrue(ev_c1_ret["reuse_allowed"])
+            self.assertEqual(ev_c1_ret["reuse_mode"], "HALFWAY_REVERSE_OUTBOUND")
+            self.assertEqual(node.route_memory_state, "HALFWAY_RETURN_REPLAY")
+
+            from route_replay_controller import RouteReplayController
+            from route_validator import RouteValidator
+            with tempfile.TemporaryDirectory() as rdir:
+                rm_hw = RouteMemoryManager(storage_dir=rdir)
+                rm_hw.start_segment("outbound", "empty", 1, 10.0)
+                for k, x_p in enumerate((1.0, 2.2, 3.5, 4.7, 6.0, 7.62)):
+                    rm_hw.active_recorder.record_sample(
+                        x_p, 3.10, 0.0, 10.0 + k * 2.0, 0.5, 0.0, 0.5, 0.0, k, "flat_sand", 0.35, 0.0, 1.0, 0.005, 0.02
+                    )
+                rm_hw.complete_and_save_segment(end_time_s=22.0)
+                ok_hw, rec_hw, _ = rm_hw.load_halfway_reverse_outbound_route((8.10, 1.80), split_x_m=4.75, current_mission_only=True)
+                self.assertTrue(ok_hw)
+                hx, hy = rec_hw["halfway_xy"]
+                self.assertLessEqual(hx, 4.90)
+                self.assertGreaterEqual(hx, 3.20)
+                rc = RouteReplayController(RouteValidator(), max_hw_speed=0.62)
+                flat_cm = np.zeros((100, 180), dtype=np.int8)
+                m_hw, v_hw = rc.activate_route(rec_hw, (8.10, 1.80), (2.48, 0.75), flat_cm, 0.05, None, "loaded", 0.05, 25.0)
+                self.assertEqual(m_hw, "ROUTE_REPLAY")
+                step_before = rc.step((6.20, 3.10, math.pi), 0.45, (2.48, 0.75), flat_cm, 0.05, None, 0.02, 0.05, 0.56, 26.0, lambda a, b: [a, b])
+                self.assertFalse(step_before.use_global_planner)
+                step_mid = rc.step((hx, hy, math.pi), 0.45, (2.48, 0.75), flat_cm, 0.05, None, 0.02, 0.05, 0.56, 27.0, lambda a, b: [a, b])
+                self.assertTrue(step_mid.use_global_planner)
+                self.assertEqual(step_mid.validation_reason, "halfway_rescan_to_berm")
 
             with tempfile.TemporaryDirectory() as rdir:
                 # Plant a stale previous-mission best route on disk; Cycle 1/2 current_mission_only must ignore it

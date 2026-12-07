@@ -626,7 +626,8 @@ class ThetaStarAdaptiveDwaNode(Node):
             front_ir_danger = min(self.sharp_min_fl, self.sharp_min_fr) < front_cutoff
             front_tof_danger = front_tof_min < front_cutoff
             front_danger = front_ir_danger or front_tof_danger
-            crater_danger = max(self.crater_max_cl, self.crater_max_cr) > (r_flat + 0.095)
+            in_exc_zone = (rx >= 7.35) or (self.torque_profile == "DIG_HIGH_TORQUE")
+            crater_danger = (not in_exc_zone) and (max(self.crater_max_cl, self.crater_max_cr) > (r_flat + 0.095))
             if front_danger or crater_danger:
                 # Only reverse if rear hopper space & rear ToF aren't blocked
                 rev_v = -0.16 if self._rear_clear(rx, ry, ryaw) else 0.0
@@ -666,10 +667,18 @@ class ThetaStarAdaptiveDwaNode(Node):
             cy = ry + d_chk * math.sin(ryaw)
             max_cost_ahead = max(max_cost_ahead, self._point_cost(cx, cy))
 
+        dual_active = bool(getattr(self, "camera_ok", True) and getattr(self, "tof_ok", False))
+        gap_info = getattr(self, "approved_gap", None)
+        dual_clear_corridor = (
+            dual_active
+            and gap_info is not None
+            and gap_info[2] > 90.0
+            and front_tof_min >= 1.15
+        )
         v_cap = eff_speed_limit
         if max_cost_ahead >= 90:
             v_cap = min(v_cap, 0.28)
-        elif max_cost_ahead >= 45:
+        elif max_cost_ahead >= (68 if dual_clear_corridor else 45):
             v_cap = min(v_cap, 0.48)
         if front_tof_min < 1.30:
             tof_cap = 0.22 + (eff_speed_limit - 0.22) * max(0.0, min(1.0, (front_tof_min - 0.35) / 0.95))
@@ -894,6 +903,40 @@ class ThetaStarAdaptiveDwaNode(Node):
         cmd.linear.x, cmd.angular.z = v, w
         return cmd
 
+    def _straight_line_dig_cmd(self, target_xy: Tuple[float, float]) -> Twist:
+        """Pivot cleanly onto trench line, then drive straight with tight heading lock & safety checks."""
+        cmd = Twist()
+        if self.grid_np is None or self.speed_limit < 0.02:
+            self._last_cmd = (0.0, 0.0)
+            return cmd
+
+        rx, ry, ryaw = self.rover_world
+        tx, ty = target_xy
+        tof_fl = getattr(self, "tof_min_fl", 4.0)
+        tof_fr = getattr(self, "tof_min_fr", 4.0)
+        if min(self.sharp_min_fl, self.sharp_min_fr, tof_fl, tof_fr) < 0.24:
+            return self._adaptive_dwa(target_xy)
+
+        brg = math.atan2(ty - ry, tx - rx)
+        yaw_err = normalize_angle(brg - ryaw)
+        start_thresh = 99 if self._point_cost(rx, ry) >= 95 else 95
+
+        if abs(yaw_err) > 0.35:
+            turn_w = max(-0.95, min(0.95, 1.8 * yaw_err))
+            if self._pivot_clear(rx, ry, ryaw, turn_w, thresh=start_thresh):
+                v, w = self._ramp_cmd(0.0, turn_w)
+                cmd.linear.x, cmd.angular.z = v, w
+                return cmd
+            return self._adaptive_dwa(target_xy)
+
+        target_v = min(self.speed_limit, 0.24)
+        target_w = max(-0.45, min(0.45, 2.2 * yaw_err))
+        v, w = self._ramp_cmd(target_v, target_w)
+        if abs(v) < 0.01 and abs(w) < 0.01:
+            return self._adaptive_dwa(target_xy)
+        cmd.linear.x, cmd.angular.z = v, w
+        return cmd
+
     def _activate_pending_segment(self, now_s: float) -> None:
         cfg = self._pending_segment_cfg
         if cfg is None or self.grid_np is None or self.costmap is None:
@@ -903,8 +946,10 @@ class ThetaStarAdaptiveDwaNode(Node):
         seg_type = str(cfg.get("segment_type", "outbound"))
         payload_state = str(cfg.get("payload_state", "empty"))
         cycle = int(cfg.get("cycle", 1))
-        # Cycle 1 always explores & picks the best path fresh; only Cycle 2+ reuses stored Cycle 1 routes.
-        reuse_allowed = bool(cfg.get("reuse_allowed", False)) and self.enable_route_memory and (cycle >= 2)
+        reuse_mode = str(cfg.get("reuse_mode", "FULL_REPLAY" if cycle >= 2 else "NONE"))
+        halfway_ret = (cycle == 1 and seg_type == "return" and self.enable_route_memory and reuse_mode == "HALFWAY_REVERSE_OUTBOUND")
+        # Cycle 1 outbound ALWAYS plans fresh; Cycle 1 return reuses stored outbound halfway; Cycle 2+ reuses full stored paths.
+        reuse_allowed = bool(cfg.get("reuse_allowed", False)) and self.enable_route_memory and ((cycle >= 2) or halfway_ret)
         goal_l = cfg.get("goal_xy")
         val_goal = (float(goal_l[0]), float(goal_l[1])) if goal_l else (self.goal_world or (0.0, 0.0))
 
@@ -915,9 +960,14 @@ class ThetaStarAdaptiveDwaNode(Node):
 
         if reuse_allowed:
             rx, ry, _ = self.rover_world
-            ok, rec, load_reason = self.route_memory.load_best_matching_route(
-                seg_type, (rx, ry), val_goal, current_mission_only=True
-            )
+            if halfway_ret:
+                ok, rec, load_reason = self.route_memory.load_halfway_reverse_outbound_route(
+                    (rx, ry), split_x_m=4.75, current_mission_only=True
+                )
+            else:
+                ok, rec, load_reason = self.route_memory.load_best_matching_route(
+                    seg_type, (rx, ry), val_goal, current_mission_only=True
+                )
             if ok and rec is not None:
                 mode, val_status = self.replay_ctrl.activate_route(
                     route_record=rec,
@@ -931,11 +981,12 @@ class ThetaStarAdaptiveDwaNode(Node):
                     now_s=now_s,
                     replan_fn=self._lazy_theta_star,
                 )
+                pub_mode = "HALFWAY_RETURN_REPLAY" if (halfway_ret and self.replay_ctrl.active) else mode
                 self.get_logger().info(
                     f"[ROUTE MEMORY] Segment {seg_type} (cycle={cycle}, payload={payload_state}): "
-                    f"mode={mode}, validation={val_status} ({self.replay_ctrl.last_val_reason})"
+                    f"mode={pub_mode}, validation={val_status} ({self.replay_ctrl.last_val_reason})"
                 )
-                self._publish_route_status(mode, val_status, self.replay_ctrl.last_val_reason, now_s)
+                self._publish_route_status(pub_mode, val_status, self.replay_ctrl.last_val_reason, now_s)
                 return
             self._publish_route_status("FULL_REPLANNING", "INVALID", load_reason, now_s)
         else:
@@ -1183,6 +1234,17 @@ class ThetaStarAdaptiveDwaNode(Node):
             self.torque_pub.publish(s)
             return
 
+        # Straight-line locked excavation controller (pivots cleanly before plunging conveyor to 45 deg)
+        if self.torque_profile == "DIG_HIGH_TORQUE":
+            cmd = self._straight_line_dig_cmd((gx, gy))
+            self.cmd_pub.publish(cmd)
+            self._record_step_telemetry(now_s, cmd.linear.x, cmd.angular.z, 0, False)
+            tel = self._compute_torque_telemetry(cmd.linear.x, cmd.angular.z)
+            s = String()
+            s.data = json.dumps(tel)
+            self.torque_pub.publish(s)
+            return
+
         wp_idx = 0
         speed_override: Optional[float] = None
         replay_step = None
@@ -1207,9 +1269,15 @@ class ThetaStarAdaptiveDwaNode(Node):
             )
             use_global = replay_step.use_global_planner
             if use_global:
-                self.get_logger().info(
-                    f"[ROUTE MEMORY] Fallback to {replay_step.mode} ({replay_step.validation_status}: {replay_step.validation_reason})"
-                )
+                if replay_step.validation_reason == "halfway_rescan_to_berm":
+                    self.get_logger().info(
+                        "[ROUTE MEMORY] Cycle 1 halfway point reached -> scanning & planning fresh path to Berm Construction Zone!"
+                    )
+                    self._publish_route_status("HALFWAY_RESCAN_TO_BERM", "VALID", "halfway_rescan_to_berm", now_s)
+                else:
+                    self.get_logger().info(
+                        f"[ROUTE MEMORY] Fallback to {replay_step.mode} ({replay_step.validation_status}: {replay_step.validation_reason})"
+                    )
             if not use_global and replay_step.active_path:
                 path_pts = replay_step.active_path
                 wp_idx = replay_step.waypoint_index
@@ -1275,7 +1343,12 @@ class ThetaStarAdaptiveDwaNode(Node):
             target, wp_idx, _ = self._polyline_lookahead(path_pts, rx, ry, lookahead)
             if (now_s - self._last_route_status_s) >= 0.50 and self._active_segment_cfg is not None:
                 self._last_route_status_s = now_s
-                mode_lbl = self.replay_ctrl.mode if self.replay_ctrl.last_val_status == "INVALID" and self.route_memory.active_recorder and self.route_memory.active_recorder.cycle > 1 else "FIRST_CYCLE_ROUTE_RECORDING"
+                if self.replay_ctrl.last_val_reason == "halfway_rescan_to_berm":
+                    mode_lbl = "HALFWAY_RESCAN_TO_BERM"
+                elif self.replay_ctrl.last_val_status == "INVALID" and self.route_memory.active_recorder and self.route_memory.active_recorder.cycle > 1:
+                    mode_lbl = self.replay_ctrl.mode
+                else:
+                    mode_lbl = "FIRST_CYCLE_ROUTE_RECORDING"
                 self._publish_route_status(
                     mode_lbl,
                     self.replay_ctrl.last_val_status,

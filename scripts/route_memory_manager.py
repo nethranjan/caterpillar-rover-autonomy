@@ -666,6 +666,73 @@ class RouteMemoryManager:
             pdoc["route_id"] = f"{pdoc.get('route_id', chosen_key)}_rev"
         return True, {"path": pdoc, "metadata": mdoc, "performance": fdoc}, "ok"
 
+    def load_halfway_reverse_outbound_route(
+        self,
+        start_xy: Tuple[float, float],
+        split_x_m: float = 4.75,
+        current_mission_only: bool = True,
+    ) -> Tuple[bool, Optional[Dict[str, Any]], str]:
+        """Return first half of Cycle 1 outbound corridor in reverse down to arena midpoint."""
+        if current_mission_only:
+            seg = self._session_segments.get("outbound")
+            if not isinstance(seg, dict):
+                return False, None, "no_cycle1_outbound_recorded"
+        else:
+            ok_out, rec_out, reason = self.load_best_route("outbound")
+            if not ok_out or rec_out is None:
+                return False, None, reason
+            seg = rec_out
+
+        pdoc = dict(seg["path"])
+        mdoc = dict(seg["metadata"])
+        fdoc = dict(seg.get("performance", {}))
+        wps = pdoc.get("validated_waypoints", [])
+        if pdoc.get("validation_status") != "VALID" or len(wps) < 2:
+            return False, None, "invalid_outbound_for_halfway"
+
+        rev_wps: List[Dict[str, Any]] = []
+        for wp in reversed(wps):
+            nwp = dict(wp)
+            nwp["heading"] = math.atan2(
+                math.sin(float(wp.get("heading", 0.0)) + math.pi),
+                math.cos(float(wp.get("heading", 0.0)) + math.pi),
+            )
+            rev_wps.append(nwp)
+
+        # Compute cumulative arc length along reversed outbound path and split at ~50% / split_x_m
+        cum_d = [0.0]
+        for a, b in zip(rev_wps, rev_wps[1:]):
+            cum_d.append(cum_d[-1] + math.hypot(float(b["x"]) - float(a["x"]), float(b["y"]) - float(a["y"])))
+        total_len = max(1e-3, cum_d[-1])
+
+        half_idx = max(1, len(rev_wps) // 2)
+        for i, wp in enumerate(rev_wps):
+            frac = cum_d[i] / total_len
+            if frac >= 0.35 and float(wp["x"]) <= split_x_m:
+                half_idx = max(1, i)
+                break
+            if frac >= 0.50:
+                half_idx = max(1, i)
+                break
+
+        half_wps = [dict(w) for w in rev_wps[:half_idx + 1]]
+        if math.hypot(float(half_wps[0]["x"]) - start_xy[0], float(half_wps[0]["y"]) - start_xy[1]) > 0.40:
+            join_hdg = math.atan2(float(half_wps[0]["y"]) - start_xy[1], float(half_wps[0]["x"]) - start_xy[0])
+            half_wps.insert(0, {
+                "x": round(float(start_xy[0]), 4),
+                "y": round(float(start_xy[1]), 4),
+                "heading": round(join_hdg, 4),
+                "is_turning_point": True,
+                "terrain_class": "flat_sand",
+                "clearance_m": 0.35,
+            })
+
+        halfway_xy = (float(half_wps[-1]["x"]), float(half_wps[-1]["y"]))
+        pdoc["validated_waypoints"] = half_wps
+        pdoc["route_id"] = f"{pdoc.get('route_id', 'outbound')}_halfrev"
+        pdoc["halfway_split_xy"] = [round(halfway_xy[0], 4), round(halfway_xy[1], 4)]
+        return True, {"path": pdoc, "metadata": mdoc, "performance": fdoc, "halfway_xy": halfway_xy}, "ok"
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Inspect Persistent Route Memory store")

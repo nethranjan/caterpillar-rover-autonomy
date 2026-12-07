@@ -39,11 +39,11 @@ class GapConfidenceEvaluatorNode(Node):
     SIDE_MARGIN_M = 0.165
     MIN_PASS_WIDTH_M = ROVER_WIDTH_M + 2.0 * SIDE_MARGIN_M  # 0.680 m
     CONFIDENCE_THRESHOLD = 90.0
-    BASELINE_M = 0.150
-    CAM_X = 0.340
-    CAM_Y = 0.075
-    CAM_Z = 0.495
-    CAM_PITCH = 0.22
+    BASELINE_M = 0.250
+    CAM_X = 0.370
+    CAM_Y = 0.125
+    CAM_Z = 0.255
+    CAM_PITCH = 0.14
 
     def __init__(self) -> None:
         super().__init__("gap_confidence_evaluator")
@@ -120,16 +120,18 @@ class GapConfidenceEvaluatorNode(Node):
         accuracy_score = max(0.0, min(1.0, 1.0 - rel_err))
         density_score = min(1.0, 0.85 + 0.15 * min(1.0, hits / 8.0))
 
-        raw_conf = 100.0 * (0.65 * clearance_score + 0.25 * accuracy_score + 0.10 * density_score)
+        dual_bonus = 3.5 if gap.get("dual_confirmed", False) else 0.0
+        min_obs_gate = 2 if gap.get("dual_confirmed", False) else 3
+        raw_conf = min(99.8, 100.0 * (0.65 * clearance_score + 0.25 * accuracy_score + 0.10 * density_score) + dual_bonus)
         tr = self._match_track(gx, gy, now_s)
         if tr is not None:
             tr["observations"] = tr.get("observations", 1) + 1
             smoothed = 0.45 * raw_conf + 0.55 * tr["conf"]
-            if tr["observations"] < 3:
+            if tr["observations"] < min_obs_gate:
                 smoothed = min(smoothed, 89.0)
             tr["x"], tr["y"], tr["conf"], tr["t"] = gx, gy, smoothed, now_s
         else:
-            # Start new wide gap slightly conservatively until seen across 2+ frames
+            # Start new wide gap slightly conservatively until confirmed across 2+ frames
             smoothed = min(raw_conf, 89.0)
             self._tracks.append({"x": gx, "y": gy, "conf": smoothed, "t": now_s})
 
@@ -247,7 +249,7 @@ class GapConfidenceEvaluatorNode(Node):
         vis = cv2.cvtColor(gray_ds, cv2.COLOR_GRAY2BGR)
         cv2.putText(
             vis,
-            "OV9281 Stereo (B=150mm) | WLS+RANSAC | Gate: W>=0.68m & Conf>90%",
+            "OV9281 Stereo (B=250mm)+ToF | WLS+RANSAC | Gate: W>=0.96m & Conf>90%",
             (10, 22),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.46,
