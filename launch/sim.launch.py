@@ -39,6 +39,15 @@ def generate_launch_description():
     dig_duration_sec = LaunchConfiguration("dig_duration_sec")
     max_cycles = LaunchConfiguration("max_cycles")
     scan_for_aruco_lock = LaunchConfiguration("scan_for_aruco_lock")
+    enable_rtabmap = LaunchConfiguration("enable_rtabmap")
+    process_width = LaunchConfiguration("process_width")
+    process_height = LaunchConfiguration("process_height")
+    target_fps = LaunchConfiguration("target_fps")
+    opencv_threads = LaunchConfiguration("opencv_threads")
+    use_wls_filter = LaunchConfiguration("use_wls_filter")
+    compute_threads = LaunchConfiguration("compute_threads")
+    rtabmap_detection_rate = LaunchConfiguration("rtabmap_detection_rate")
+    rtabmap_range_max = LaunchConfiguration("rtabmap_range_max")
 
     robot_description = ParameterValue(
         Command(["xacro ", xacro_file, " rover_name:=", rover_name]),
@@ -94,6 +103,11 @@ def generate_launch_description():
             "use_sim_time": use_sim_time,
             "calibration_file": calib_file,
             "simulate_calibration_failure": simulate_camera_failure,
+            "process_width": process_width,
+            "process_height": process_height,
+            "target_fps": target_fps,
+            "opencv_threads": opencv_threads,
+            "use_wls_filter": use_wls_filter,
         }],
         output="screen",
     )
@@ -156,6 +170,20 @@ def generate_launch_description():
         output="screen",
     )
 
+    # Opt-in RTAB-Map mapping layer. Default off; requires ros-humble-rtabmap-ros.
+    rtabmap_include = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            os.path.join(pkg_share, "launch", "slam_rtabmap.launch.py")
+        ),
+        condition=IfCondition(enable_rtabmap),
+        launch_arguments={
+            "use_sim_time": use_sim_time,
+            "publish_tf": "false",
+            "detection_rate": rtabmap_detection_rate,
+            "range_max": rtabmap_range_max,
+        }.items(),
+    )
+
     return LaunchDescription(
         [
             DeclareLaunchArgument("rover_name", default_value="caterpillar_rover"),
@@ -172,12 +200,24 @@ def generate_launch_description():
             DeclareLaunchArgument("max_cycles", default_value="2"),
             DeclareLaunchArgument("scan_for_aruco_lock", default_value="false"),
             DeclareLaunchArgument("enable_route_memory", default_value="true"),
+            DeclareLaunchArgument("enable_rtabmap", default_value="false"),
+            # i5 dev profile. On an i3 mini-PC override: process_width:=320
+            # process_height:=180 target_fps:=8.0 opencv_threads:=1
+            # use_wls_filter:=false compute_threads:=1 rtabmap_detection_rate:=5.0
+            DeclareLaunchArgument("process_width", default_value="640"),
+            DeclareLaunchArgument("process_height", default_value="360"),
+            DeclareLaunchArgument("target_fps", default_value="12.0"),
+            DeclareLaunchArgument("opencv_threads", default_value="3"),
+            DeclareLaunchArgument("use_wls_filter", default_value="true"),
+            DeclareLaunchArgument("compute_threads", default_value="4"),
+            DeclareLaunchArgument("rtabmap_detection_rate", default_value="10.0"),
+            DeclareLaunchArgument("rtabmap_range_max", default_value="4.5"),
             SetEnvironmentVariable("IGN_IP", "127.0.0.1"),
             SetEnvironmentVariable("ROS_LOCALHOST_ONLY", "1"),
-            SetEnvironmentVariable("OMP_NUM_THREADS", "1"),
-            SetEnvironmentVariable("OPENBLAS_NUM_THREADS", "1"),
-            SetEnvironmentVariable("MKL_NUM_THREADS", "1"),
-            SetEnvironmentVariable("OPENCV_FOR_THREADS_NUM", "1"),
+            SetEnvironmentVariable("OMP_NUM_THREADS", compute_threads),
+            SetEnvironmentVariable("OPENBLAS_NUM_THREADS", compute_threads),
+            SetEnvironmentVariable("MKL_NUM_THREADS", compute_threads),
+            SetEnvironmentVariable("OPENCV_FOR_THREADS_NUM", compute_threads),
             set_ign_resource_path,
             set_ign_plugin_path,
             gz_sim,
@@ -190,5 +230,6 @@ def generate_launch_description():
             confidence_evaluator,
             theta_star_planner,
             mission_fsm,
+            rtabmap_include,
         ]
     )

@@ -88,6 +88,11 @@ def fit_ground_plane_ransac(
         if n[2] < 0.925:
             continue
         d = -float(np.dot(n, p0))
+        # The support plane must pass near nominal ground under the rover.
+        # Otherwise a densely sampled crater floor can win RANSAC and erase
+        # the depression. Sloped ground through the rover remains admissible.
+        if abs(d / n[2]) > 0.05:
+            continue
         dist = np.abs(cand @ n + d)
         inliers = int(np.count_nonzero(dist < inlier_thresh))
         if inliers > best_inliers:
@@ -511,9 +516,9 @@ class StereoDepthCalibratorNode(Node):
 
         h_rel = pts_xyz @ self._plane_normal + self._plane_d
 
-        # Keep obstacles (+6.5cm .. +40cm, excluding tall wall rails/gantry) & craters (<-5.6cm), plus 1-in-3 ground points
-        is_obstacle = ((h_rel > 0.065) & (h_rel <= 0.40)) | (h_rel < -0.056)
-        is_ground = (h_rel >= -0.056) & (h_rel <= 0.065)
+        # Keep obstacles (+6.5cm .. +40cm, excluding tall wall rails/gantry) & craters (<-4.4cm), plus 1-in-3 ground points
+        is_obstacle = ((h_rel > 0.065) & (h_rel <= 0.40)) | (h_rel < -0.044)
+        is_ground = (h_rel >= -0.044) & (h_rel <= 0.065)
         ground_idx = np.flatnonzero(is_ground)[::3]
         obs_idx = np.flatnonzero(is_obstacle)
         sel_idx = np.concatenate([obs_idx, ground_idx])

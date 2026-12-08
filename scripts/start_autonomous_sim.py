@@ -120,6 +120,12 @@ def main() -> None:
     parser.add_argument("--payload-kg", type=float, default=0., help="Fixed hopper load for the whole stress-test run")
     parser.add_argument("--friction-scale", type=float, default=1., help="Rigid-contact friction sensitivity multiplier (0.2..1.5)")
     parser.add_argument("--simulate-camera-failure", action="store_true", help="Simulate camera calibration failure to test ToF-only fallback")
+    parser.add_argument("--enable-rtabmap", action="store_true", help="Start RTAB-Map RGB-D SLAM in mapping-only mode (needs ros-humble-rtabmap-ros)")
+    parser.add_argument(
+        "--compute-profile", choices=("i3", "i5"), default="i5",
+        help="Vision/SLAM budget. 'i5' (default) uses 640x360 @12fps, 3 OpenCV threads and WLS; "
+             "'i3' keeps the rover mini-PC profile 320x180 @8fps, 1 thread, no WLS.",
+    )
     args = parser.parse_args()
     if not (0 <= args.payload_kg <= 40 and .2 <= args.friction_scale <= 1.5):
         parser.error("payload must be 0..40 kg and friction scale 0.2..1.5")
@@ -129,11 +135,20 @@ def main() -> None:
 
     env = os.environ.copy()
     _load_ros_humble_env(env)
-    # Prevent OpenBLAS / MKL / OpenCV spin-wait contention across ROS 2 Python processes on Intel i3/i5
-    env["OMP_NUM_THREADS"] = "1"
-    env["OPENBLAS_NUM_THREADS"] = "1"
-    env["MKL_NUM_THREADS"] = "1"
-    env["OPENCV_FOR_THREADS_NUM"] = "1"
+    # Vision/RTAB-Map budget per machine. The rover mini-PC is an i3; a dev box with
+    # an i5 can afford more pixels, WLS filtering and parallel OpenCV.
+    profiles = {
+        "i3": {"width": 320, "height": 180, "fps": 8.0, "cv_threads": 1,
+               "wls": "false", "env_threads": 1, "rtab_rate": 5.0, "range_max": 4.0},
+        "i5": {"width": 640, "height": 360, "fps": 12.0, "cv_threads": 3,
+               "wls": "true", "env_threads": 4, "rtab_rate": 10.0, "range_max": 4.5},
+    }
+    profile = profiles[args.compute_profile]
+    n_threads = str(profile["env_threads"])
+    env["OMP_NUM_THREADS"] = n_threads
+    env["OPENBLAS_NUM_THREADS"] = n_threads
+    env["MKL_NUM_THREADS"] = n_threads
+    env["OPENCV_FOR_THREADS_NUM"] = n_threads
     env.setdefault("IGN_IP", "127.0.0.1")
     env.setdefault("ROS_LOCALHOST_ONLY", "1")
     if env.get("DISPLAY"):
@@ -231,6 +246,11 @@ def main() -> None:
         ("stereo_depth_calibrator.py", [
             "-p", f"calibration_file:={calib_file}",
             "-p", f"simulate_calibration_failure:={'true' if args.simulate_camera_failure else 'false'}",
+            "-p", f"process_width:={profile['width']}",
+            "-p", f"process_height:={profile['height']}",
+            "-p", f"target_fps:={profile['fps']}",
+            "-p", f"opencv_threads:={profile['cv_threads']}",
+            "-p", f"use_wls_filter:={profile['wls']}",
         ]),
         ("state_estimator.py", [
             "-p", f"use_ground_truth:={'true' if args.use_ground_truth else 'false'}",
@@ -259,6 +279,17 @@ def main() -> None:
             "--ros-args", "-p", "use_sim_time:=true",
         ] + extra_args
         _spawn(fname, cmd, required=True)
+
+    if args.enable_rtabmap:
+        print(f"Launching RTAB-Map RGB-D SLAM (mapping-only; profile={args.compute_profile}, "
+              f"detection_rate={profile['rtab_rate']} Hz)...")
+        _spawn("rtabmap", [
+            "ros2", "launch",
+            os.path.join(pkg_root, "launch", "slam_rtabmap.launch.py"),
+            "use_sim_time:=true", "publish_tf:=false",
+            f"detection_rate:={profile['rtab_rate']}",
+            f"range_max:={profile['range_max']}",
+        ], required=False)
 
     print("Autonomous 2-cycle stereo simulation running. Press Ctrl+C to stop.")
     try:

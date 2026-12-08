@@ -494,6 +494,16 @@
     <origin xyz="${stereo_x} ${stereo_half_baseline} ${stereo_z}" rpy="0 ${stereo_pitch} 0"/>
   </joint>
 
+  <!-- Optical (REP-103: z-forward, x-right, y-down) frame for the rectified images
+       published by stereo_depth_calibrator.py. Needed so RTAB-Map can transform
+       stereo/left_rect, stereo/depth_image and their CameraInfo into base_footprint. -->
+  <link name="stereo_left_optical_frame"/>
+  <joint name="stereo_left_optical_joint" type="fixed">
+    <parent link="stereo_left_link"/>
+    <child link="stereo_left_optical_frame"/>
+    <origin xyz="0 0 0" rpy="-1.5707963 0 -1.5707963"/>
+  </joint>
+
   <link name="stereo_right_link">
     <visual>
       <geometry><box size="0.006 0.024 0.024"/></geometry>

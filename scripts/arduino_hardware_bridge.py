@@ -74,6 +74,7 @@ class ArduinoHardwareBridgeNode(Node):
         self.conveyor_angle = 0.0
         self.dump_open = False
         self.last_cmd_ns = 0
+        self.hardware_fault = ""
 
         self.x = 0.0
         self.y = 0.0
@@ -98,6 +99,7 @@ class ArduinoHardwareBridgeNode(Node):
         self.serial_ok_pub = self.create_publisher(Bool, "hardware/serial_ok", 10)
         self.wheel_counts_pub = self.create_publisher(Int64MultiArray, "encoder/wheel_counts", 20)
         self.wheel_speeds_pub = self.create_publisher(Float32MultiArray, "encoder/wheel_speeds", 20)
+        self.fault_pub = self.create_publisher(String, "hardware/fault", 10)
         self.power_pub = self.create_publisher(String, "power/telemetry", 5)
         self.ir_pubs = {
             "fl": self.create_publisher(LaserScan, "sharp_ir/front_left", 10),
@@ -184,8 +186,19 @@ class ArduinoHardwareBridgeNode(Node):
         sc.ranges = [val]
         pub.publish(sc)
 
+    def _on_firmware_error(self, line: str) -> None:
+        """Latch faults until restart; normal telemetry must not clear them."""
+        self.hardware_fault = line
+        self.cmd_vx = self.cmd_wz = self.conveyor_duty = self.conveyor_angle = 0.0
+        self.dump_open = False
+        self.fault_pub.publish(String(data=line))
+        self.ser.write(b"CMD,0.000,0.000,0.00,0,0.00\n")
+        self.get_logger().error(f"Hardware fault latched: {line}; repair and restart before resuming")
+
     def _io_tick(self) -> None:
         now_ns = self.get_clock().now().nanoseconds
+        if self.hardware_fault:
+            self.fault_pub.publish(String(data=self.hardware_fault))
         cmd_stale = (now_ns - self.last_cmd_ns) * 1e-9 > self.cmd_timeout
 
         if self.ser is None:
@@ -208,7 +221,7 @@ class ArduinoHardwareBridgeNode(Node):
                     f"Arduino telemetry stale ({tel_age_s:.2f}s > {self.serial_timeout:.2f}s); stopping motors & asserting E-stop."
                 )
 
-        if cmd_stale or not serial_healthy:
+        if cmd_stale or not serial_healthy or self.hardware_fault:
             pkt = "CMD,0.000,0.000,0.00,0,0.00\n"
         elif self.active_cmd_mode == "WCMD":
             pkt = f"WCMD,{self.wheel_cmd[0]:.3f},{self.wheel_cmd[1]:.3f},{self.wheel_cmd[2]:.3f},{self.wheel_cmd[3]:.3f}\n"
@@ -227,6 +240,8 @@ class ArduinoHardwareBridgeNode(Node):
                     self._parse_telemetry(line, now_ns)
                 elif line.startswith("TOF,"):
                     self._parse_tof(line, now_ns)
+                elif line.startswith("ERR,"):
+                    self._on_firmware_error(line)
                 elif line.startswith("IMU,"):
                     self._parse_imu(line, now_ns)
         except Exception as exc:

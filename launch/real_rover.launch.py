@@ -4,8 +4,13 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, SetEnvironmentVariable
+from launch.actions import (
+    DeclareLaunchArgument,
+    IncludeLaunchDescription,
+    SetEnvironmentVariable,
+)
 from launch.conditions import IfCondition
+from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import Command, LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
@@ -32,6 +37,7 @@ def generate_launch_description():
     initial_world_x = LaunchConfiguration("initial_world_x")
     initial_world_y = LaunchConfiguration("initial_world_y")
     initial_world_yaw = LaunchConfiguration("initial_world_yaw")
+    enable_rtabmap = LaunchConfiguration("enable_rtabmap")
 
     robot_description = ParameterValue(
         Command(["xacro ", xacro_file, " rover_name:=caterpillar_rover"]),
@@ -42,7 +48,7 @@ def generate_launch_description():
         DeclareLaunchArgument("left_cam_dev", default_value="/dev/video0"),
         DeclareLaunchArgument("right_cam_dev", default_value="/dev/video2"),
         DeclareLaunchArgument("serial_port", default_value="/dev/ttyACM0"),
-        DeclareLaunchArgument("max_speed", default_value="0.62"),
+        DeclareLaunchArgument("max_speed", default_value="0.15"),
         DeclareLaunchArgument("enable_arduino", default_value="true"),
         DeclareLaunchArgument("hardware_sync_verified", default_value="false"),
         DeclareLaunchArgument("use_wls_filter", default_value="false"),
@@ -52,10 +58,11 @@ def generate_launch_description():
         DeclareLaunchArgument("dig_duration_sec", default_value="60.0"),
         DeclareLaunchArgument("max_cycles", default_value="2"),
         DeclareLaunchArgument("scan_for_aruco_lock", default_value="true"),
-        DeclareLaunchArgument("enable_route_memory", default_value="true"),
+        DeclareLaunchArgument("enable_route_memory", default_value="false"),
         DeclareLaunchArgument("initial_world_x", default_value="1.00"),
         DeclareLaunchArgument("initial_world_y", default_value="3.25"),
         DeclareLaunchArgument("initial_world_yaw", default_value="0.0"),
+        DeclareLaunchArgument("enable_rtabmap", default_value="false"),
 
         # Prevent OpenBLAS / OpenCV thread oversubscription across multi-process ROS 2 nodes on Intel i3
         SetEnvironmentVariable(name="OMP_NUM_THREADS", value="1"),
@@ -128,6 +135,7 @@ def generate_launch_description():
                 "use_sim_time": False,
                 "spawn_world_x": initial_world_x,
                 "spawn_world_y": initial_world_y,
+                "exclude_competition_crater_zones": False,
             }],
         ),
         Node(
@@ -165,5 +173,12 @@ def generate_launch_description():
                 "scan_for_aruco_lock": scan_for_aruco_lock,
                 "enable_route_memory": enable_route_memory,
             }],
+        ),
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(
+                os.path.join(pkg_share, "launch", "slam_rtabmap.launch.py")
+            ),
+            condition=IfCondition(enable_rtabmap),
+            launch_arguments={"use_sim_time": "false", "publish_tf": "false"}.items(),
         ),
     ])
