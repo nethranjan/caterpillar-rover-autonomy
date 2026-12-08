@@ -118,7 +118,7 @@ class StereoDepthCalibratorNode(Node):
         self.declare_parameter("process_width", 320)
         self.declare_parameter("process_height", 180)
         self.declare_parameter("roi_y_frac", 0.38)
-        self.declare_parameter("use_wls_filter", False)
+        self.declare_parameter("use_wls_filter", True)
         self.declare_parameter("enable_clahe", True)
         self.declare_parameter("max_sync_dt_s", 0.008)
         self.declare_parameter("target_fps", 8.0)
@@ -195,10 +195,10 @@ class StereoDepthCalibratorNode(Node):
             blockSize=block_size,
             P1=8 * 1 * block_size * block_size,
             P2=32 * 1 * block_size * block_size,
-            disp12MaxDiff=2,
-            uniquenessRatio=12,
-            speckleWindowSize=80,
-            speckleRange=2,
+            disp12MaxDiff=1,
+            uniquenessRatio=15,
+            speckleWindowSize=100,
+            speckleRange=1,
             preFilterCap=31,
             mode=cv2.STEREO_SGBM_MODE_SGBM_3WAY,
         )
@@ -435,14 +435,17 @@ class StereoDepthCalibratorNode(Node):
 
         # Tighten max scan range during fast angular turns to prevent motion-skew noise
         eff_max_depth = min(self.max_depth, 2.8) if abs(self.rover_wz) > 0.65 else self.max_depth
-        valid = (disp_f > 1.2) & (conf_map >= 45.0)
-        depth_roi = np.zeros_like(disp_f, dtype=np.float32)
-        depth_roi[valid] = (fx * self.baseline) / disp_f[valid]
-        in_range = valid & (depth_roi >= self.min_depth) & (depth_roi <= eff_max_depth)
-        self._valid_depth_ratio = float(np.count_nonzero(in_range)) / max(1, in_range.size)
+        conf_thresh = 150.0 if self.use_wls else 45.0
+        raw_valid = disp_f > 1.2
+        depth_raw = np.zeros_like(disp_f, dtype=np.float32)
+        depth_raw[raw_valid] = (fx * self.baseline) / disp_f[raw_valid]
+        raw_in_range = raw_valid & (depth_raw >= self.min_depth) & (depth_raw <= eff_max_depth)
+        self._valid_depth_ratio = float(np.count_nonzero(raw_in_range)) / max(1, raw_in_range.size)
         if self._valid_depth_ratio < 0.03:
             self._record_degraded_frame("low_stereo_depth_density")
             return
+        in_range = raw_in_range & (conf_map >= conf_thresh)
+        depth_roi = depth_raw
         self._bad_stereo_frames = 0
         if self.camera_degraded:
             self.get_logger().info("Stereo rock detection recovered; resuming Stereo + ToF fusion.")
@@ -508,10 +511,10 @@ class StereoDepthCalibratorNode(Node):
 
         h_rel = pts_xyz @ self._plane_normal + self._plane_d
 
-        # Keep obstacles (+6.5cm .. +40cm, excluding tall wall rails/gantry) & craters (<-4.2cm), plus 1-in-6 ground points
-        is_obstacle = ((h_rel > 0.065) & (h_rel <= 0.40)) | (h_rel < -0.042)
-        is_ground = (h_rel >= -0.042) & (h_rel <= 0.065)
-        ground_idx = np.flatnonzero(is_ground)[::6]
+        # Keep obstacles (+6.5cm .. +40cm, excluding tall wall rails/gantry) & craters (<-5.6cm), plus 1-in-3 ground points
+        is_obstacle = ((h_rel > 0.065) & (h_rel <= 0.40)) | (h_rel < -0.056)
+        is_ground = (h_rel >= -0.056) & (h_rel <= 0.065)
+        ground_idx = np.flatnonzero(is_ground)[::3]
         obs_idx = np.flatnonzero(is_obstacle)
         sel_idx = np.concatenate([obs_idx, ground_idx])
         if sel_idx.size == 0:

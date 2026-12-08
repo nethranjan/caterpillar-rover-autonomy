@@ -60,14 +60,20 @@ class ObstacleGapMapperNode(Node):
         self.declare_parameter("max_scan_range_m", 4.50)
         self.declare_parameter("clear_free_space", True)
         self.declare_parameter("enforce_arena_bounds", True)
-        self.declare_parameter("rock_inflation_m", 0.38)
+        # Inflation is minimum rover-center clearance from an occupied cell. 0.30 m
+        # keeps a small margin around the 0.315 m half-width (occupied rock evidence
+        # sits inside the physical boulder) while leaving 1.15 m-spaced boulder
+        # corridors passable. DWA still enforces full 3-circle footprint safety.
+        self.declare_parameter("rock_inflation_m", 0.35)
         self.declare_parameter("crater_inflation_m", 0.46)
+        self.declare_parameter("wall_margin_m", 0.15)
 
         self.spawn_x = float(self.get_parameter("spawn_world_x").value)
         self.spawn_y = float(self.get_parameter("spawn_world_y").value)
         self.max_scan_range = float(self.get_parameter("max_scan_range_m").value)
         self.clear_free_space = bool(self.get_parameter("clear_free_space").value)
         self.enforce_bounds = bool(self.get_parameter("enforce_arena_bounds").value)
+        self.wall_margin_m = float(self.get_parameter("wall_margin_m").value)
 
         self.nx = int(round(self.ARENA_W_M / self.RES_M))
         self.ny = int(round(self.ARENA_H_M / self.RES_M))
@@ -78,6 +84,8 @@ class ObstacleGapMapperNode(Node):
         self.log_odds = np.zeros((self.ny, self.nx), dtype=np.float32)
         self.ema_z = np.zeros((self.ny, self.nx), dtype=np.float32)
         self.hit_count = np.zeros((self.ny, self.nx), dtype=np.int32)
+        self.crater_hits = np.zeros((self.ny, self.nx), dtype=np.int32)
+        self.crater_latched = np.zeros((self.ny, self.nx), dtype=bool)
         self.observed = np.zeros((self.ny, self.nx), dtype=bool)
         self.plane_slope = np.zeros((self.ny, self.nx), dtype=np.float32)
         self.last_tof_hit_s = np.full((self.ny, self.nx), -100.0, dtype=np.float32)
@@ -122,7 +130,7 @@ class ObstacleGapMapperNode(Node):
         self._k_hard = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * inflate_cells + 1, 2 * inflate_cells + 1))
         crater_cells = int(math.ceil(float(self.get_parameter("crater_inflation_m").value) / self.RES_M))
         self._k_crater = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * crater_cells + 1, 2 * crater_cells + 1))
-        self._wall_cells = inflate_cells
+        self._wall_cells = int(math.ceil(self.wall_margin_m / self.RES_M))
         self._min_gap_m = 2.0 * (self.ROVER_HALF_W + self.SIDE_CLEARANCE)
         self._seal_thickness = max(3, int(math.ceil(0.25 / self.RES_M)))
 
@@ -251,14 +259,14 @@ class ObstacleGapMapperNode(Node):
         r_meas = max(vals)
         eff_pitch = max(0.20, 0.55 + self.rover_pitch)
         r_flat_expected = 0.115 / math.sin(eff_pitch)
-        # Excavation Zone (x >= 7.45m) has no craters; ignore crater IR triggers there
+        # Starting/Construction Zone (x <= 2.10m) & Excavation Zone (x >= 7.45m) have no craters
         rx, ry, ryaw = self.rover_world
         hit_wx = rx + math.cos(ryaw) * (0.32 + r_meas * math.cos(eff_pitch)) - math.sin(ryaw) * y_mount
-        if hit_wx >= 7.45:
+        if hit_wx <= 2.10 or hit_wx >= 7.45:
             return
-        if r_meas > r_flat_expected + 0.095:
+        if r_meas > r_flat_expected + 0.075:
             horiz = r_meas * math.cos(eff_pitch)
-            self._inject_world_hit(0.32 + horiz, y_mount, -0.10, +1.05)
+            self._inject_world_hit(0.32 + horiz, y_mount, -0.10, +1.25)
 
     def _on_stereo_status(self, msg: String) -> None:
         try:
@@ -376,16 +384,16 @@ class ObstacleGapMapperNode(Node):
         if wx.size == 0:
             return
 
-        # Bound per-frame work for i3 CPU while keeping the ray fan dense enough to cover the FOV.
-        max_rays = 600
+        # Bound per-frame work for i3 CPU while keeping the ray fan dense enough to avoid 1-cell pinholes.
+        max_rays = 720
         if wx.size > max_rays:
             sel = np.linspace(0, wx.size - 1, max_rays).astype(np.int32)
             wx, wy = wx[sel], wy[sel]
 
         # Depth points are expressed in base_link; origin projects the sensor to ground.
         if origin_xy is None:
-            ox = rx + 0.34 * math.cos(ryaw)
-            oy = ry + 0.34 * math.sin(ryaw)
+            ox = rx + 0.37 * math.cos(ryaw)
+            oy = ry + 0.37 * math.sin(ryaw)
         else:
             ox, oy = origin_xy
         dx, dy = wx - ox, wy - oy
@@ -398,7 +406,7 @@ class ObstacleGapMapperNode(Node):
             return
 
         clear_dist = np.minimum(dist, self.max_scan_range)
-        n = max(1, int(math.ceil(float(clear_dist.max()) / self.RES_M)))
+        n = max(1, int(math.ceil(float(clear_dist.max()) / (0.70 * self.RES_M))))
         frac = np.arange(1, n + 1, dtype=np.float32) / n
         t = frac[None, :] * (clear_dist / dist)[:, None]
 
@@ -428,6 +436,9 @@ class ObstacleGapMapperNode(Node):
                 clock_fn = getattr(self, "get_clock", None)
                 now_s = clock_fn().now().nanoseconds * 1e-9 if clock_fn is not None else 0.0
                 unprotected = (now_s - last_tof_hit[uy, ux]) >= 1.8
+                crater_latched = getattr(self, "crater_latched", None)
+                if crater_latched is not None:
+                    unprotected &= ~crater_latched[uy, ux]
                 uy, ux = uy[unprotected], ux[unprotected]
             if uy.size > 0:
                 np.subtract.at(log_odds, (uy, ux), 0.35)
@@ -479,16 +490,39 @@ class ObstacleGapMapperNode(Node):
         # Downweight updates slightly during very fast spins to prevent blur
         turn_scale = 0.55 if abs(wz_at_t) > 0.70 else 1.0
 
-        # Excavation Zone (wx >= 7.45m) has no craters; only flag negative depressions in Obstacle Zone
-        is_obs = (wh > 0.065) | ((wh < -0.042) & (wx < 7.45))
+        # Only Obstacle Zone (2.10m < wx < 7.45m) within <=2.35m and low angular spin has reliable crater depth
+        in_crater_rng = ((wx - rx) ** 2 + (wy - ry) ** 2) <= (2.35 ** 2)
+        is_crater_pt = (wh < -0.044) & (wx > 2.10) & (wx < 7.45) & in_crater_rng & (abs(wz_at_t) <= 0.35)
+        is_obs = (wh > 0.065) | is_crater_pt
+        obs_cell_mask = np.zeros((self.ny, self.nx), dtype=bool)
+        crater_hits = getattr(self, "crater_hits", None)
+        crater_latched = getattr(self, "crater_latched", None)
         if np.any(is_obs):
             iy_o, ix_o = iy[is_obs], ix[is_obs]
-            np.add.at(self.log_odds, (iy_o, ix_o), 0.85 * turn_scale * wconf[is_obs])
-            # EMA elevation update for occupied hits
+            obs_cell_mask[iy_o, ix_o] = True
+            if np.any(is_crater_pt):
+                iy_c, ix_c = iy[is_crater_pt], ix[is_crater_pt]
+                # Prior free-space rays can drive log_odds to -4.0; reset crater floor to 0.0 before voting.
+                self.log_odds[iy_c, ix_c] = np.maximum(self.log_odds[iy_c, ix_c], 0.0)
+            np.add.at(self.log_odds, (iy_o, ix_o), 0.90 * turn_scale * wconf[is_obs])
+            # EMA elevation update for occupied hits (faster response for crater depressions)
+            obs_alpha = np.where(is_crater_pt[is_obs], 0.50, 0.35)
             self.ema_z[iy_o, ix_o] = (
-                0.35 * wh[is_obs] + 0.65 * self.ema_z[iy_o, ix_o]
+                obs_alpha * wh[is_obs] + (1.0 - obs_alpha) * self.ema_z[iy_o, ix_o]
             )
             np.add.at(self.hit_count, (iy_o, ix_o), 1)
+            if crater_hits is not None and crater_latched is not None and np.any(is_crater_pt):
+                iy_c, ix_c = iy[is_crater_pt], ix[is_crater_pt]
+                u_c = np.unique(iy_c * self.nx + ix_c)
+                uy_c, ux_c = np.divmod(u_c, self.nx)
+                crater_hits[uy_c, ux_c] += 1
+                cand_c = (crater_hits >= 2) & (self.ema_z < -0.035) & (self.log_odds >= 0.80)
+                if np.any(cand_c):
+                    # Require >= 2 connected depressed crater cells in 3x3 so isolated 1-cell noise never latches
+                    k3 = np.ones((3, 3), dtype=np.uint8)
+                    support_c = ((crater_hits >= 1) & (self.ema_z < -0.030)) | crater_latched
+                    c_cnt = cv2.filter2D(support_c.astype(np.uint8), cv2.CV_8U, k3)
+                    crater_latched |= cand_c & (c_cnt >= 2)
             last_cam_obs = getattr(self, "last_cam_obs_s", None)
             if last_cam_obs is not None:
                 last_cam_obs[iy_o, ix_o] = now_s
@@ -503,22 +537,29 @@ class ObstacleGapMapperNode(Node):
         if np.any(is_gnd):
             iy_g, ix_g = iy[is_gnd], ix[is_gnd]
             last_tof_hit = getattr(self, "last_tof_hit_s", None)
+            unprot_g = ~obs_cell_mask[iy_g, ix_g]
             if last_tof_hit is not None:
-                unprot_g = (now_s - last_tof_hit[iy_g, ix_g]) >= 1.8
-                iy_g, ix_g = iy_g[unprot_g], ix_g[unprot_g]
-                gnd_w = wconf[is_gnd][unprot_g]
-                gnd_h = wh[is_gnd][unprot_g]
-            else:
-                gnd_w = wconf[is_gnd]
-                gnd_h = wh[is_gnd]
+                unprot_g &= (now_s - last_tof_hit[iy_g, ix_g]) >= 1.8
+            if crater_latched is not None:
+                unprot_g &= ~crater_latched[iy_g, ix_g]
+            if crater_hits is not None:
+                unprot_g &= ~((crater_hits[iy_g, ix_g] >= 1) & (wh[is_gnd] < -0.018))
+            iy_g, ix_g = iy_g[unprot_g], ix_g[unprot_g]
+            gnd_h = wh[is_gnd][unprot_g]
             if iy_g.size > 0:
-                np.add.at(self.log_odds, (iy_g, ix_g), -0.45 * turn_scale * gnd_w)
+                u_g, u_idx = np.unique(iy_g * self.nx + ix_g, return_index=True)
+                uy_g, ux_g = np.divmod(u_g, self.nx)
+                np.add.at(self.log_odds, (uy_g, ux_g), -0.45 * turn_scale * wconf[is_gnd][unprot_g][u_idx])
                 self.ema_z[iy_g, ix_g] = (
                     0.25 * gnd_h + 0.75 * self.ema_z[iy_g, ix_g]
                 )
 
         np.clip(self.log_odds, -4.0, 6.0, out=self.log_odds)
         self.hit_count[self.log_odds <= 0.20] = 0
+        crater_hits = getattr(self, "crater_hits", None)
+        crater_latched = getattr(self, "crater_latched", None)
+        if crater_hits is not None and crater_latched is not None:
+            crater_hits[(self.log_odds <= -0.50) & (~crater_latched)] = 0
 
     def _cluster_obstacles(self) -> Tuple[List[dict], np.ndarray]:
         """C++ OpenCV connectedComponentsWithStats clustering (< 0.1 ms)."""
@@ -534,10 +575,14 @@ class ObstacleGapMapperNode(Node):
             tof_confirmed = (self.log_odds >= 1.40) & (self.hit_count >= 2) & ((now_s - last_tof_hit) < 2.2)
         else:
             tof_confirmed = np.zeros_like(self.log_odds, dtype=bool)
+        crater_latched = getattr(self, "crater_latched", None)
         if tof_only:
-            obs_binary = ((self.log_odds >= 1.40) & (self.hit_count >= 2)).astype(np.uint8)
+            obs_bool = (self.log_odds >= 1.40) & (self.hit_count >= 2)
         else:
-            obs_binary = (((self.log_odds >= 2.00) & (self.hit_count >= 3)) | tof_confirmed).astype(np.uint8)
+            obs_bool = ((self.log_odds >= 2.00) & (self.hit_count >= 3)) | tof_confirmed
+        if crater_latched is not None:
+            obs_bool |= crater_latched
+        obs_binary = obs_bool.astype(np.uint8)
         num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(obs_binary, connectivity=8)
 
         rx, ry, _ = self.rover_world
@@ -554,9 +599,10 @@ class ObstacleGapMapperNode(Node):
             last_cam_obs = getattr(self, "last_cam_obs_s", None)
             has_tof = bool(np.any(tof_confirmed[y0:y1, x0:x1][mask]))
             has_cam = bool(last_cam_obs is not None and np.any((now_s - last_cam_obs[y0:y1, x0:x1][mask]) < 1.2))
+            has_latched_crater = bool(crater_latched is not None and np.any(crater_latched[y0:y1, x0:x1][mask]))
             if has_tof:
                 min_area = 1
-            elif tof_only:
+            elif tof_only or has_latched_crater:
                 min_area = 2
             else:
                 min_area = 4
@@ -574,7 +620,7 @@ class ObstacleGapMapperNode(Node):
 
             hits = float(np.sum(self.hit_count[y0:y1, x0:x1][mask]))
             mean_z = float(np.mean(self.ema_z[y0:y1, x0:x1][mask]))
-            is_crater = mean_z < -0.028
+            is_crater = mean_z < -0.036
 
             clusters.append({
                 "x": mx,
@@ -590,7 +636,14 @@ class ObstacleGapMapperNode(Node):
 
     def _build_inflated_costmap(self, clusters: List[dict], obs_binary: np.ndarray) -> OccupancyGrid:
         hard_mask = cv2.dilate(obs_binary, self._k_hard) > 0
-        crater_mask = (obs_binary.astype(bool) & (self.ema_z < -.028)).astype(np.uint8)
+        crater_latched = getattr(self, "crater_latched", None)
+        crater_bool = obs_binary.astype(bool) & (self.ema_z < -0.036)
+        if crater_latched is not None:
+            crater_bool |= crater_latched
+        # Guarantee zero crater flags inside Starting/Construction Zone (x <= 2.10) or Excavation Zone (x >= 7.45)
+        crater_bool[:, :int(2.10 / self.RES_M)] = False
+        crater_bool[:, int(7.45 / self.RES_M):] = False
+        crater_mask = crater_bool.astype(np.uint8)
         hard_mask |= cv2.dilate(crater_mask, self._k_crater) > 0
 
         if self.enforce_bounds:
@@ -628,8 +681,15 @@ class ObstacleGapMapperNode(Node):
         else:
             slope_mag = self.plane_slope
             soft_cost = np.clip(esdf_cost, 0.0, 94.0)
+        soft_cost = np.clip(soft_cost, 0.0, 94.0)
         grid_vals = np.round(soft_cost).astype(np.int8)
-        grid_vals[~observed] = -1
+        # Fill isolated 1-cell (-1) pinholes inside already-observed regions (>=3 cardinal observed neighbors)
+        obs_work = observed
+        if np.any(obs_work):
+            k_cross = np.array([[0, 1, 0], [1, 0, 1], [0, 1, 0]], dtype=np.uint8)
+            neigh_cnt = cv2.filter2D(obs_work.astype(np.uint8), cv2.CV_8U, k_cross)
+            obs_work = obs_work | ((neigh_cnt >= 3) & (self.log_odds <= 0.10))
+        grid_vals[~obs_work] = -1
         grid_vals[hard_mask] = 100
 
         # Publish compact 4-channel terrain layer tensor only when subscribed (saves i3 CPU)
@@ -644,7 +704,9 @@ class ObstacleGapMapperNode(Node):
             ).astype(np.uint8)
             elev_code = np.clip(np.round(128.0 + self.ema_z * 200.0), 0, 255).astype(np.uint8)
             slope_pct = np.clip(np.round(slope_mag * 100.0), 0, 255).astype(np.uint8)
-            crater_bit = ((self.ema_z < -0.028) & (self.log_odds > 0.40)).astype(np.uint8) << 7
+            crater_bit = ((self.ema_z < -0.036) & (self.log_odds > 0.40)).astype(np.uint8) << 7
+            crater_bit[:, :int(2.10 / self.RES_M)] = 0
+            crater_bit[:, int(7.45 / self.RES_M):] = 0
             rough_code = np.clip(np.round(rough_m * 500.0), 0, 127).astype(np.uint8) | crater_bit
             layers = np.stack([obs_conf, elev_code, slope_pct, rough_code], axis=0)
             tmsg = UInt8MultiArray()
@@ -677,10 +739,17 @@ class ObstacleGapMapperNode(Node):
         tof_fresh = self.last_tof_stamp is not None and (now_s - self.last_tof_rx_s) < 1.2
         if not self._cloud_fresh and not tof_fresh:
             return
-        # Fade evidence that is no longer being re-observed. Motion smear during the
-        # initial in-place scan and stereo outliers otherwise accumulate into permanent
-        # ghost obstacles that eventually disconnect the whole arena.
-        self.log_odds *= 0.99
+        # Fade evidence that is no longer being re-observed. Positive obstacle hypotheses decay
+        # slightly faster so transient turn-smear ghosts clear promptly while real obstacles stay locked.
+        # Crater latches are preserved (they are otherwise hard to re-observe through free rays).
+        crater_latched = getattr(self, "crater_latched", None)
+        pos_mask = self.log_odds > 0.0
+        neg_mask = self.log_odds <= 0.0
+        if crater_latched is not None:
+            pos_mask &= ~crater_latched
+            neg_mask &= ~crater_latched
+        self.log_odds[pos_mask] *= 0.97
+        self.log_odds[neg_mask] *= 0.99
         self.hit_count[self.log_odds <= 0.20] = 0
         clusters, obs_binary = self._cluster_obstacles()
         self.costmap_pub.publish(self._build_inflated_costmap(clusters, obs_binary))

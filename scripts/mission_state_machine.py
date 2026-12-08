@@ -527,19 +527,18 @@ class MissionStateMachineNode(Node):
                 self._send_command(rx, ry, 0.0, "DUMP_HOLD", 0.0, False)
                 return
 
-        # Page 11 Mission Conclusion #1: Stop all operations when timer expires,
-        # EXCEPT an active sand dump already in progress may be completed.
-        if self.state != "MISSION_COMPLETE" and total_elapsed > self.deadline_sec:
-            if self.state in ("ALIGN_OVAL_BERM", "REVERSE_TO_BERM", "DUMP_IN_OVAL_BERM"):
+        # Stop all operations when time limit expires (active dump allowed only until dump_duration_sec grace).
+        if self.state != "MISSION_COMPLETE" and total_elapsed >= self.deadline_sec:
+            if self.state == "DUMP_IN_OVAL_BERM" and total_elapsed < (self.deadline_sec + self.dump_duration_sec):
                 if not self._deadline_dump_warned:
                     self._deadline_dump_warned = True
                     self.get_logger().warn(
-                        f"Deadline ({self.deadline_sec:.0f}s) reached during active dump; finishing dump per Rule 11.1."
+                        f"Deadline ({self.deadline_sec:.0f}s) reached during active dump; finishing pour."
                     )
             else:
-                self.get_logger().warn(f"Competition deadline reached ({total_elapsed:.1f}s); stopping.")
+                self.get_logger().warn(f"Time limit reached ({total_elapsed:.1f}s >= {self.deadline_sec:.0f}s); stopping rover completely.")
                 self._emit_route_segment("abort")
-                self._send_command(rx, ry, 0.0, "DUMP_HOLD", 0.0, False)
+                self._send_command(rx, ry, 0.0, "DUMP_HOLD", 0.0, False, 0.0)
                 self._transition("MISSION_COMPLETE", now_ns)
                 return
 
@@ -559,7 +558,7 @@ class MissionStateMachineNode(Node):
             if moved > 0.25:
                 self._progress_xy = (rx, ry)
                 self._progress_t_ns = now_ns
-            elif (now_ns - self._progress_t_ns) * 1e-9 > 12.0:
+            elif (now_ns - self._progress_t_ns) * 1e-9 > 9.0:
                 self._recovery_offset_y = -0.65 if self._recovery_offset_y >= 0.0 else 0.65
                 self._progress_t_ns = now_ns
                 self.get_logger().warn(f"Progress watchdog triggered; shifting target y by {self._recovery_offset_y:+.2f}m")
@@ -728,7 +727,7 @@ class MissionStateMachineNode(Node):
                     self._stage_xy, self._dump_yaw, self._dump_stop_xy = stage_xy, dump_yaw, stop_xy
             sx, sy = self._stage_xy
             distance = math.hypot(sx - rx, sy - ry)
-            speed = min(self.max_speed, 0.36) if distance < 0.70 else min(self.max_speed, 0.56)
+            speed = min(self.max_speed, 0.42) if distance < 0.60 else self.max_speed
             self._send_command(sx, sy, speed, "HIGH_SPEED_CRUISE", 0.0, False, 0.0)
             if distance < 0.30:
                 self._emit_route_segment(
@@ -740,11 +739,11 @@ class MissionStateMachineNode(Node):
         elif self.state == "PRE_ENTRY_ALIGN":
             sx, sy = self._stage_xy if self._stage_xy is not None else (2.48, self.berm_y)
             dump_yaw = self._dump_yaw
-            self._send_command(sx, sy, min(self.max_speed, 0.28), "PRE_ENTRY_ALIGN", 0.0, False, 0.0, goal_yaw=dump_yaw)
+            self._send_command(sx, sy, min(self.max_speed, 0.36), "PRE_ENTRY_ALIGN", 0.0, False, 0.0, goal_yaw=dump_yaw)
             dist_stage = math.hypot(sx - rx, sy - ry)
             yaw_err = abs(math.atan2(math.sin(dump_yaw - self.rover_yaw), math.cos(dump_yaw - self.rover_yaw)))
             outside_zone = not (rx <= 2.00 and ry <= 1.50)
-            if (dist_stage <= 0.24 and yaw_err <= 0.11) or (state_elapsed >= 7.5 and yaw_err <= 0.24) or state_elapsed >= 11.0:
+            if (dist_stage <= 0.28 and yaw_err <= 0.14) or (state_elapsed >= 5.5 and yaw_err <= 0.25) or state_elapsed >= 9.0:
                 self.pre_entry_aligned = outside_zone and (yaw_err <= 0.26)
                 self.get_logger().info(
                     f"[MCJ CALLOUT] Pre-entry dump alignment complete (outside_zone={outside_zone}, "
@@ -758,14 +757,14 @@ class MissionStateMachineNode(Node):
         elif self.state == "REVERSE_TO_BERM":
             dx_stop, dy_stop = self._dump_stop_xy
             dump_yaw = self._dump_yaw
-            self._send_command(dx_stop, dy_stop, min(self.max_speed, 0.26), "BERM_REVERSE_ALIGN", 0.0, False, 0.0, goal_yaw=dump_yaw)
+            self._send_command(dx_stop, dy_stop, min(self.max_speed, 0.32), "BERM_REVERSE_ALIGN", 0.0, False, 0.0, goal_yaw=dump_yaw)
             dist_to_stop = math.hypot(dx_stop - rx, dy_stop - ry)
             if dist_to_stop < self._rev_best_dist - 0.06:
                 self._rev_best_dist = dist_to_stop
                 self._rev_progress_s = now_s
             in_zone = (rx <= 2.00 and ry <= 1.50)
-            rev_stalled = (now_s - self._rev_progress_s) >= 4.8 and dist_to_stop > 0.35
-            if dist_to_stop <= self.berm_align_tol_m or (state_elapsed >= 7.5 and in_zone and dist_to_stop <= 0.35):
+            rev_stalled = (now_s - self._rev_progress_s) >= 4.5 and dist_to_stop > 0.35
+            if dist_to_stop <= self.berm_align_tol_m or (state_elapsed >= 3.5 and in_zone and dist_to_stop <= 0.24) or (state_elapsed >= 6.5 and in_zone and dist_to_stop <= 0.35):
                 self._transition("DUMP_IN_OVAL_BERM", now_ns)
             elif state_elapsed >= 8.5 or rev_stalled:
                 self.get_logger().warn("Reverse berm entry blocked/stalled; switching to direct berm alignment.")

@@ -37,7 +37,16 @@
     <color rgba="0.68 0.71 0.75 1.0"/>
   </material>
   <material name="acrylic_wall">
-    <color rgba="0.45 0.85 1.0 0.28"/>
+    <color rgba="0.45 0.85 1.0 0.14"/>
+  </material>
+  <material name="belt_dark">
+    <color rgba="0.08 0.08 0.10 1.0"/>
+  </material>
+  <material name="conveyor_blue">
+    <color rgba="0.18 0.48 0.82 1.0"/>
+  </material>
+  <material name="cleat_yellow">
+    <color rgba="0.96 0.72 0.08 1.0"/>
   </material>
   <material name="wheel_steel">
     <color rgba="0.16 0.17 0.19 1.0"/>
@@ -323,11 +332,31 @@
     <origin xyz="-0.220 0.150 0.200" rpy="0 0 0"/>
   </joint>
 
-  <!-- Rear Dump Payload Hopper + Berm Screed (Dump_Hull_Payload_Hopper) -->
+  <!-- Rear Open-Top CAT Dump Payload Hopper + Berm Screed (Dump_Hull_Payload_Hopper) -->
   <link name="dump_hopper_link">
     <visual>
-      <origin xyz="0 0 0" rpy="0 0 0"/>
-      <geometry><box size="0.210 0.332 0.140"/></geometry>
+      <origin xyz="0 0 -0.065" rpy="0 0 0"/>
+      <geometry><box size="0.210 0.332 0.010"/></geometry>
+      <material name="hopper_orange"/>
+    </visual>
+    <visual>
+      <origin xyz="0.100 0 0" rpy="0 0 0"/>
+      <geometry><box size="0.010 0.332 0.130"/></geometry>
+      <material name="hopper_orange"/>
+    </visual>
+    <visual>
+      <origin xyz="0 0.161 0" rpy="0 0 0"/>
+      <geometry><box size="0.210 0.010 0.130"/></geometry>
+      <material name="hopper_orange"/>
+    </visual>
+    <visual>
+      <origin xyz="0 -0.161 0" rpy="0 0 0"/>
+      <geometry><box size="0.210 0.010 0.130"/></geometry>
+      <material name="hopper_orange"/>
+    </visual>
+    <visual>
+      <origin xyz="-0.106 0 -0.012" rpy="0 0.22 0"/>
+      <geometry><box size="0.010 0.332 0.106"/></geometry>
       <material name="hopper_orange"/>
     </visual>
     <collision>
@@ -346,8 +375,43 @@
   <!-- Hinged Front Bucket Conveyor Frame (tilts 0..45 deg [0..0.7854 rad] for excavation) -->
   <link name="conveyor_link">
     <visual>
-      <origin xyz="0.150 0 0" rpy="0 0 0"/>
-      <geometry><box size="0.340 0.210 0.080"/></geometry>
+      <origin xyz="0.150 0 -0.022" rpy="0 0 0"/>
+      <geometry><box size="0.330 0.194 0.014"/></geometry>
+      <material name="alu_silver"/>
+    </visual>
+    <visual>
+      <origin xyz="0.150 0 -0.008" rpy="0 0 0"/>
+      <geometry><box size="0.315 0.174 0.012"/></geometry>
+      <material name="belt_dark"/>
+    </visual>
+    <visual>
+      <origin xyz="0.150 0.101 0" rpy="0 0 0"/>
+      <geometry><box size="0.340 0.008 0.076"/></geometry>
+      <material name="conveyor_blue"/>
+    </visual>
+    <visual>
+      <origin xyz="0.150 -0.101 0" rpy="0 0 0"/>
+      <geometry><box size="0.340 0.008 0.076"/></geometry>
+      <material name="conveyor_blue"/>
+    </visual>
+    <visual>
+      <origin xyz="0.080 0 0.007" rpy="0 0 0"/>
+      <geometry><box size="0.010 0.170 0.018"/></geometry>
+      <material name="cleat_yellow"/>
+    </visual>
+    <visual>
+      <origin xyz="0.165 0 0.007" rpy="0 0 0"/>
+      <geometry><box size="0.010 0.170 0.018"/></geometry>
+      <material name="cleat_yellow"/>
+    </visual>
+    <visual>
+      <origin xyz="0.250 0 0.007" rpy="0 0 0"/>
+      <geometry><box size="0.010 0.170 0.018"/></geometry>
+      <material name="cleat_yellow"/>
+    </visual>
+    <visual>
+      <origin xyz="0.320 0 -0.028" rpy="0 0.25 0"/>
+      <geometry><box size="0.036 0.206 0.007"/></geometry>
       <material name="alu_silver"/>
     </visual>
     <collision>

@@ -410,55 +410,71 @@
           <visual name="standoff_3"><pose>-0.295 0.195 0.1495 0 0 0</pose><geometry><cylinder><radius>0.006</radius><length>0.050</length></cylinder></geometry><material><ambient>0.8 0.6 0.2 1</ambient><diffuse>0.9 0.7 0.25 1</diffuse></material></visual>
           <visual name="standoff_4"><pose>-0.295 -0.195 0.1495 0 0 0</pose><geometry><cylinder><radius>0.006</radius><length>0.050</length></cylinder></geometry><material><ambient>0.8 0.6 0.2 1</ambient><diffuse>0.9 0.7 0.25 1</diffuse></material></visual>
     
-          <!-- Transparent Acrylic Lower Bay Sheets (seals dust & sunlight around battery, BTS7960B drivers & recessed ToFs) -->
-          <visual name="glass_left_front"><pose>0.1625 0.205 0.1495 0 0 0</pose><geometry><box><size>0.285 0.004 0.050</size></box></geometry><transparency>0.74</transparency><cast_shadows>false</cast_shadows><material><ambient>0.25 0.72 0.92 0.28</ambient><diffuse>0.35 0.84 0.98 0.26</diffuse></material></visual>
-          <visual name="glass_left_rear"><pose>-0.1625 0.205 0.1495 0 0 0</pose><geometry><box><size>0.285 0.004 0.050</size></box></geometry><transparency>0.74</transparency><cast_shadows>false</cast_shadows><material><ambient>0.25 0.72 0.92 0.28</ambient><diffuse>0.35 0.84 0.98 0.26</diffuse></material></visual>
-          <visual name="glass_left_aperture_top"><pose>0.000 0.205 0.166 0 0 0</pose><geometry><box><size>0.040 0.004 0.017</size></box></geometry><transparency>0.74</transparency><cast_shadows>false</cast_shadows><material><ambient>0.25 0.72 0.92 0.28</ambient><diffuse>0.35 0.84 0.98 0.26</diffuse></material></visual>
-          <visual name="glass_right_front"><pose>0.1625 -0.205 0.1495 0 0 0</pose><geometry><box><size>0.285 0.004 0.050</size></box></geometry><transparency>0.74</transparency><cast_shadows>false</cast_shadows><material><ambient>0.25 0.72 0.92 0.28</ambient><diffuse>0.35 0.84 0.98 0.26</diffuse></material></visual>
-          <visual name="glass_right_rear"><pose>-0.1625 -0.205 0.1495 0 0 0</pose><geometry><box><size>0.285 0.004 0.050</size></box></geometry><transparency>0.74</transparency><cast_shadows>false</cast_shadows><material><ambient>0.25 0.72 0.92 0.28</ambient><diffuse>0.35 0.84 0.98 0.26</diffuse></material></visual>
-          <visual name="glass_right_aperture_top"><pose>0.000 -0.205 0.166 0 0 0</pose><geometry><box><size>0.040 0.004 0.017</size></box></geometry><transparency>0.74</transparency><cast_shadows>false</cast_shadows><material><ambient>0.25 0.72 0.92 0.28</ambient><diffuse>0.35 0.84 0.98 0.26</diffuse></material></visual>
-          <visual name="glass_rear_left"><pose>-0.305 0.112 0.1495 0 0 0</pose><geometry><box><size>0.004 0.184 0.050</size></box></geometry><transparency>0.74</transparency><cast_shadows>false</cast_shadows><material><ambient>0.25 0.72 0.92 0.28</ambient><diffuse>0.35 0.84 0.98 0.26</diffuse></material></visual>
-          <visual name="glass_rear_right"><pose>-0.305 -0.112 0.1495 0 0 0</pose><geometry><box><size>0.004 0.184 0.050</size></box></geometry><transparency>0.74</transparency><cast_shadows>false</cast_shadows><material><ambient>0.25 0.72 0.92 0.28</ambient><diffuse>0.35 0.84 0.98 0.26</diffuse></material></visual>
-          <visual name="glass_rear_aperture_top"><pose>-0.305 0.000 0.164 0 0 0</pose><geometry><box><size>0.004 0.040 0.021</size></box></geometry><transparency>0.74</transparency><cast_shadows>false</cast_shadows><material><ambient>0.25 0.72 0.92 0.28</ambient><diffuse>0.35 0.84 0.98 0.26</diffuse></material></visual>
-          <visual name="glass_front_left"><pose>0.305 0.190 0.1495 0 0 0</pose><geometry><box><size>0.004 0.030 0.050</size></box></geometry><transparency>0.74</transparency><cast_shadows>false</cast_shadows><material><ambient>0.25 0.72 0.92 0.28</ambient><diffuse>0.35 0.84 0.98 0.26</diffuse></material></visual>
-          <visual name="glass_front_center"><pose>0.305 0.000 0.1495 0 0 0</pose><geometry><box><size>0.004 0.276 0.050</size></box></geometry><transparency>0.74</transparency><cast_shadows>false</cast_shadows><material><ambient>0.25 0.72 0.92 0.28</ambient><diffuse>0.35 0.84 0.98 0.26</diffuse></material></visual>
-          <visual name="glass_front_right"><pose>0.305 -0.190 0.1495 0 0 0</pose><geometry><box><size>0.004 0.030 0.050</size></box></geometry><transparency>0.74</transparency><cast_shadows>false</cast_shadows><material><ambient>0.25 0.72 0.92 0.28</ambient><diffuse>0.35 0.84 0.98 0.26</diffuse></material></visual>
-          <visual name="glass_front_fl_top"><pose>0.305 0.1565 0.166 0 0 0</pose><geometry><box><size>0.004 0.037 0.017</size></box></geometry><transparency>0.74</transparency><cast_shadows>false</cast_shadows><material><ambient>0.25 0.72 0.92 0.28</ambient><diffuse>0.35 0.84 0.98 0.26</diffuse></material></visual>
-          <visual name="glass_front_fr_top"><pose>0.305 -0.1565 0.166 0 0 0</pose><geometry><box><size>0.004 0.037 0.017</size></box></geometry><transparency>0.74</transparency><cast_shadows>false</cast_shadows><material><ambient>0.25 0.72 0.92 0.28</ambient><diffuse>0.35 0.84 0.98 0.26</diffuse></material></visual>
+          <!-- Crystal-Clear Thin Acrylic Lower Bay Sheets (0.002m thick, seals dust & sunlight without obscuring ToFs/drivers) -->
+          <visual name="glass_left_front"><pose>0.1625 0.205 0.1495 0 0 0</pose><geometry><box><size>0.285 0.002 0.050</size></box></geometry><transparency>0.87</transparency><cast_shadows>false</cast_shadows><material><ambient>0.35 0.82 0.98 0.14</ambient><diffuse>0.48 0.88 1.0 0.14</diffuse></material></visual>
+          <visual name="glass_left_rear"><pose>-0.1625 0.205 0.1495 0 0 0</pose><geometry><box><size>0.285 0.002 0.050</size></box></geometry><transparency>0.87</transparency><cast_shadows>false</cast_shadows><material><ambient>0.35 0.82 0.98 0.14</ambient><diffuse>0.48 0.88 1.0 0.14</diffuse></material></visual>
+          <visual name="glass_left_aperture_top"><pose>0.000 0.205 0.166 0 0 0</pose><geometry><box><size>0.040 0.002 0.017</size></box></geometry><transparency>0.87</transparency><cast_shadows>false</cast_shadows><material><ambient>0.35 0.82 0.98 0.14</ambient><diffuse>0.48 0.88 1.0 0.14</diffuse></material></visual>
+          <visual name="glass_right_front"><pose>0.1625 -0.205 0.1495 0 0 0</pose><geometry><box><size>0.285 0.002 0.050</size></box></geometry><transparency>0.87</transparency><cast_shadows>false</cast_shadows><material><ambient>0.35 0.82 0.98 0.14</ambient><diffuse>0.48 0.88 1.0 0.14</diffuse></material></visual>
+          <visual name="glass_right_rear"><pose>-0.1625 -0.205 0.1495 0 0 0</pose><geometry><box><size>0.285 0.002 0.050</size></box></geometry><transparency>0.87</transparency><cast_shadows>false</cast_shadows><material><ambient>0.35 0.82 0.98 0.14</ambient><diffuse>0.48 0.88 1.0 0.14</diffuse></material></visual>
+          <visual name="glass_right_aperture_top"><pose>0.000 -0.205 0.166 0 0 0</pose><geometry><box><size>0.040 0.002 0.017</size></box></geometry><transparency>0.87</transparency><cast_shadows>false</cast_shadows><material><ambient>0.35 0.82 0.98 0.14</ambient><diffuse>0.48 0.88 1.0 0.14</diffuse></material></visual>
+          <visual name="glass_rear_left"><pose>-0.305 0.112 0.1495 0 0 0</pose><geometry><box><size>0.002 0.184 0.050</size></box></geometry><transparency>0.87</transparency><cast_shadows>false</cast_shadows><material><ambient>0.35 0.82 0.98 0.14</ambient><diffuse>0.48 0.88 1.0 0.14</diffuse></material></visual>
+          <visual name="glass_rear_right"><pose>-0.305 -0.112 0.1495 0 0 0</pose><geometry><box><size>0.002 0.184 0.050</size></box></geometry><transparency>0.87</transparency><cast_shadows>false</cast_shadows><material><ambient>0.35 0.82 0.98 0.14</ambient><diffuse>0.48 0.88 1.0 0.14</diffuse></material></visual>
+          <visual name="glass_rear_aperture_top"><pose>-0.305 0.000 0.164 0 0 0</pose><geometry><box><size>0.002 0.040 0.021</size></box></geometry><transparency>0.87</transparency><cast_shadows>false</cast_shadows><material><ambient>0.35 0.82 0.98 0.14</ambient><diffuse>0.48 0.88 1.0 0.14</diffuse></material></visual>
+          <visual name="glass_front_left"><pose>0.305 0.190 0.1495 0 0 0</pose><geometry><box><size>0.002 0.030 0.050</size></box></geometry><transparency>0.87</transparency><cast_shadows>false</cast_shadows><material><ambient>0.35 0.82 0.98 0.14</ambient><diffuse>0.48 0.88 1.0 0.14</diffuse></material></visual>
+          <visual name="glass_front_center"><pose>0.305 0.000 0.1495 0 0 0</pose><geometry><box><size>0.002 0.276 0.050</size></box></geometry><transparency>0.87</transparency><cast_shadows>false</cast_shadows><material><ambient>0.35 0.82 0.98 0.14</ambient><diffuse>0.48 0.88 1.0 0.14</diffuse></material></visual>
+          <visual name="glass_front_right"><pose>0.305 -0.190 0.1495 0 0 0</pose><geometry><box><size>0.002 0.030 0.050</size></box></geometry><transparency>0.87</transparency><cast_shadows>false</cast_shadows><material><ambient>0.35 0.82 0.98 0.14</ambient><diffuse>0.48 0.88 1.0 0.14</diffuse></material></visual>
+          <visual name="glass_front_fl_top"><pose>0.305 0.1565 0.166 0 0 0</pose><geometry><box><size>0.002 0.037 0.017</size></box></geometry><transparency>0.87</transparency><cast_shadows>false</cast_shadows><material><ambient>0.35 0.82 0.98 0.14</ambient><diffuse>0.48 0.88 1.0 0.14</diffuse></material></visual>
+          <visual name="glass_front_fr_top"><pose>0.305 -0.1565 0.166 0 0 0</pose><geometry><box><size>0.002 0.037 0.017</size></box></geometry><transparency>0.87</transparency><cast_shadows>false</cast_shadows><material><ambient>0.35 0.82 0.98 0.14</ambient><diffuse>0.48 0.88 1.0 0.14</diffuse></material></visual>
 
-          <!-- Intel i3 Mini PC -->
+          <!-- Intel i3 Mini PC + Cooling Ribs + Status Strip -->
           <visual name="intel_i3_minipc_body">
             <pose>0.065 0.075 0.201 0 0 0</pose>
             <geometry><box><size>0.117 0.112 0.042</size></box></geometry>
             <material>
-              <ambient>0.14 0.17 0.22 1</ambient><diffuse>0.20 0.24 0.30 1</diffuse>
-              <pbr><metal><metalness>0.65</metalness><roughness>0.35</roughness></metal></pbr>
+              <ambient>0.14 0.17 0.22 1</ambient><diffuse>0.22 0.26 0.32 1</diffuse>
+              <pbr><metal><metalness>0.65</metalness><roughness>0.32</roughness></metal></pbr>
             </material>
           </visual>
           <visual name="intel_i3_minipc_top_plate">
             <pose>0.065 0.075 0.223 0 0 0</pose>
-            <geometry><box><size>0.105 0.100 0.003</size></box></geometry>
-            <material><ambient>0.08 0.09 0.11 1</ambient><diffuse>0.12 0.13 0.16 1</diffuse></material>
+            <geometry><box><size>0.105 0.100 0.004</size></box></geometry>
+            <material><ambient>0.06 0.07 0.09 1</ambient><diffuse>0.10 0.12 0.15 1</diffuse></material>
           </visual>
           <visual name="intel_i3_badge_led">
             <pose>0.124 0.075 0.206 0 0 0</pose>
-            <geometry><box><size>0.003 0.045 0.008</size></box></geometry>
+            <geometry><box><size>0.003 0.052 0.008</size></box></geometry>
             <material><ambient>0.0 0.55 1.0 1</ambient><diffuse>0.05 0.65 1.0 1</diffuse><emissive>0.05 0.55 1.0 1</emissive></material>
           </visual>
 
-          <!-- Arduino Mega 2560 Controller Board (teal-blue PCB) -->
+          <!-- Arduino Mega 2560 Controller Board + USB-B Port & Pin Headers -->
           <visual name="arduino_mega_pcb">
             <pose>0.065 -0.070 0.188 0 0 0</pose>
             <geometry><box><size>0.102 0.053 0.015</size></box></geometry>
-            <material><ambient>0.0 0.42 0.50 1</ambient><diffuse>0.02 0.56 0.66 1</diffuse></material>
+            <material><ambient>0.0 0.42 0.50 1</ambient><diffuse>0.02 0.58 0.68 1</diffuse></material>
+          </visual>
+          <visual name="arduino_usb_port">
+            <pose>0.022 -0.070 0.198 0 0 0</pose>
+            <geometry><box><size>0.016 0.012 0.011</size></box></geometry>
+            <material><ambient>0.65 0.68 0.72 1</ambient><diffuse>0.82 0.85 0.88 1</diffuse><pbr><metal><metalness>0.85</metalness><roughness>0.2</roughness></metal></pbr></material>
+          </visual>
+          <visual name="arduino_gpio_headers">
+            <pose>0.075 -0.070 0.197 0 0 0</pose>
+            <geometry><box><size>0.068 0.044 0.006</size></box></geometry>
+            <material><ambient>0.05 0.05 0.06 1</ambient><diffuse>0.08 0.08 0.10 1</diffuse></material>
+          </visual>
+          <!-- MPU-6050 6-DoF IMU Module (Violet GY-521 PCB) -->
+          <visual name="mpu6050_imu_pcb">
+            <pose>-0.015 -0.070 0.185 0 0 0</pose>
+            <geometry><box><size>0.021 0.016 0.005</size></box></geometry>
+            <material><ambient>0.28 0.10 0.55 1</ambient><diffuse>0.42 0.16 0.78 1</diffuse></material>
           </visual>
 
-          <!-- Transparent Protective Sheet Enclosure over Upper Electronics (Intel i3 Mini PC, Arduino Mega, MPU-6050 IMU) -->
-          <visual name="electronics_shield_top"><pose>0.045 0.000 0.244 0 0 0</pose><geometry><box><size>0.180 0.284 0.004</size></box></geometry><transparency>0.76</transparency><cast_shadows>false</cast_shadows><material><ambient>0.30 0.78 0.96 0.26</ambient><diffuse>0.42 0.88 1.0 0.24</diffuse></material></visual>
-          <visual name="electronics_shield_front"><pose>0.135 0.000 0.212 0 0 0</pose><geometry><box><size>0.004 0.284 0.064</size></box></geometry><transparency>0.76</transparency><cast_shadows>false</cast_shadows><material><ambient>0.30 0.78 0.96 0.26</ambient><diffuse>0.42 0.88 1.0 0.24</diffuse></material></visual>
-          <visual name="electronics_shield_rear"><pose>-0.045 0.000 0.212 0 0 0</pose><geometry><box><size>0.004 0.284 0.064</size></box></geometry><transparency>0.76</transparency><cast_shadows>false</cast_shadows><material><ambient>0.30 0.78 0.96 0.26</ambient><diffuse>0.42 0.88 1.0 0.24</diffuse></material></visual>
-          <visual name="electronics_shield_left"><pose>0.045 0.142 0.212 0 0 0</pose><geometry><box><size>0.180 0.004 0.064</size></box></geometry><transparency>0.76</transparency><cast_shadows>false</cast_shadows><material><ambient>0.30 0.78 0.96 0.26</ambient><diffuse>0.42 0.88 1.0 0.24</diffuse></material></visual>
-          <visual name="electronics_shield_right"><pose>0.045 -0.142 0.212 0 0 0</pose><geometry><box><size>0.180 0.004 0.064</size></box></geometry><transparency>0.76</transparency><cast_shadows>false</cast_shadows><material><ambient>0.30 0.78 0.96 0.26</ambient><diffuse>0.42 0.88 1.0 0.24</diffuse></material></visual>
+          <!-- Ultra-Clear Protective Sheet over Upper Electronics (Intel i3, Arduino Mega, MPU-6050 IMU) -->
+          <visual name="electronics_shield_top"><pose>0.045 0.000 0.244 0 0 0</pose><geometry><box><size>0.180 0.284 0.002</size></box></geometry><transparency>0.88</transparency><cast_shadows>false</cast_shadows><material><ambient>0.38 0.84 1.0 0.12</ambient><diffuse>0.52 0.90 1.0 0.12</diffuse></material></visual>
+          <visual name="electronics_shield_front"><pose>0.135 0.000 0.212 0 0 0</pose><geometry><box><size>0.002 0.284 0.064</size></box></geometry><transparency>0.88</transparency><cast_shadows>false</cast_shadows><material><ambient>0.38 0.84 1.0 0.12</ambient><diffuse>0.52 0.90 1.0 0.12</diffuse></material></visual>
+          <visual name="electronics_shield_rear"><pose>-0.045 0.000 0.212 0 0 0</pose><geometry><box><size>0.002 0.284 0.064</size></box></geometry><transparency>0.88</transparency><cast_shadows>false</cast_shadows><material><ambient>0.38 0.84 1.0 0.12</ambient><diffuse>0.52 0.90 1.0 0.12</diffuse></material></visual>
+          <visual name="electronics_shield_left"><pose>0.045 0.142 0.212 0 0 0</pose><geometry><box><size>0.180 0.002 0.064</size></box></geometry><transparency>0.88</transparency><cast_shadows>false</cast_shadows><material><ambient>0.38 0.84 1.0 0.12</ambient><diffuse>0.52 0.90 1.0 0.12</diffuse></material></visual>
+          <visual name="electronics_shield_right"><pose>0.045 -0.142 0.212 0 0 0</pose><geometry><box><size>0.180 0.002 0.064</size></box></geometry><transparency>0.88</transparency><cast_shadows>false</cast_shadows><material><ambient>0.38 0.84 1.0 0.12</ambient><diffuse>0.52 0.90 1.0 0.12</diffuse></material></visual>
     
           <!-- Battery Pack (24V 10Ah / 12V 20Ah compact lithium pack) -->
           <visual name="battery_pack">
@@ -496,30 +512,57 @@
             <material><ambient>0.78 0.30 0.05 1</ambient><diffuse>0.92 0.38 0.08 1</diffuse></material>
           </visual>
     
-          <!-- Rear Dump Payload Hopper (CAT Yellow-Orange) -->
+          <!-- Rear Open-Top CAT Dump Payload Hopper + Rear Screed Chute -->
           <collision name="hopper_col">
             <pose>-0.380 0.0 0.210 0 0 0</pose>
             <geometry><box><size>0.210 0.332 0.140</size></box></geometry>
           </collision>
-          <visual name="hopper_vis">
-            <pose>-0.380 0.0 0.210 0 0 0</pose>
-            <geometry><box><size>0.210 0.332 0.140</size></box></geometry>
-            <material>
-              <ambient>0.88 0.60 0.04 1</ambient><diffuse>0.98 0.72 0.06 1</diffuse>
-              <pbr><metal><metalness>0.2</metalness><roughness>0.45</roughness></metal></pbr>
-            </material>
+          <visual name="hopper_floor_vis">
+            <pose>-0.380 0.0 0.145 0 0 0</pose>
+            <geometry><box><size>0.210 0.332 0.010</size></box></geometry>
+            <material><ambient>0.82 0.56 0.04 1</ambient><diffuse>0.96 0.68 0.06 1</diffuse><pbr><metal><metalness>0.25</metalness><roughness>0.42</roughness></metal></pbr></material>
+          </visual>
+          <visual name="hopper_front_vis">
+            <pose>-0.280 0.0 0.210 0 0 0</pose>
+            <geometry><box><size>0.010 0.332 0.130</size></box></geometry>
+            <material><ambient>0.88 0.60 0.04 1</ambient><diffuse>0.98 0.72 0.06 1</diffuse><pbr><metal><metalness>0.25</metalness><roughness>0.42</roughness></metal></pbr></material>
+          </visual>
+          <visual name="hopper_left_vis">
+            <pose>-0.380 0.161 0.210 0 0 0</pose>
+            <geometry><box><size>0.210 0.010 0.130</size></box></geometry>
+            <material><ambient>0.88 0.60 0.04 1</ambient><diffuse>0.98 0.72 0.06 1</diffuse><pbr><metal><metalness>0.25</metalness><roughness>0.42</roughness></metal></pbr></material>
+          </visual>
+          <visual name="hopper_right_vis">
+            <pose>-0.380 -0.161 0.210 0 0 0</pose>
+            <geometry><box><size>0.210 0.010 0.130</size></box></geometry>
+            <material><ambient>0.88 0.60 0.04 1</ambient><diffuse>0.98 0.72 0.06 1</diffuse><pbr><metal><metalness>0.25</metalness><roughness>0.42</roughness></metal></pbr></material>
+          </visual>
+          <visual name="hopper_screed_vis">
+            <pose>-0.486 0.0 0.198 0 0.22 0</pose>
+            <geometry><box><size>0.010 0.332 0.106</size></box></geometry>
+            <material><ambient>0.75 0.50 0.03 1</ambient><diffuse>0.90 0.64 0.05 1</diffuse><pbr><metal><metalness>0.30</metalness><roughness>0.40</roughness></metal></pbr></material>
           </visual>
     
-          <!-- Compact Conveyor-Side Stereo Camera Brackets (250mm baseline: +/-0.125m, zero arch, clear of conveyor) -->
+          <!-- Compact Conveyor-Side Stereo Camera Aluminum L-Brackets (250mm baseline: +/-0.125m, zero arch) -->
+          <visual name="cam_bracket_left_base">
+            <pose>0.318 0.125 0.184 0 0 0</pose>
+            <geometry><box><size>0.042 0.022 0.010</size></box></geometry>
+            <material><ambient>0.30 0.34 0.38 1</ambient><diffuse>0.48 0.52 0.58 1</diffuse><pbr><metal><metalness>0.8</metalness><roughness>0.3</roughness></metal></pbr></material>
+          </visual>
           <visual name="cam_bracket_left">
-            <pose>0.335 0.125 0.215 0 0.55 0</pose>
-            <geometry><box><size>0.022 0.016 0.088</size></box></geometry>
-            <material><ambient>0.25 0.28 0.32 1</ambient><diffuse>0.38 0.42 0.48 1</diffuse></material>
+            <pose>0.350 0.125 0.214 0 0.68 0</pose>
+            <geometry><box><size>0.018 0.016 0.088</size></box></geometry>
+            <material><ambient>0.30 0.34 0.38 1</ambient><diffuse>0.48 0.52 0.58 1</diffuse><pbr><metal><metalness>0.8</metalness><roughness>0.3</roughness></metal></pbr></material>
+          </visual>
+          <visual name="cam_bracket_right_base">
+            <pose>0.318 -0.125 0.184 0 0 0</pose>
+            <geometry><box><size>0.042 0.022 0.010</size></box></geometry>
+            <material><ambient>0.30 0.34 0.38 1</ambient><diffuse>0.48 0.52 0.58 1</diffuse><pbr><metal><metalness>0.8</metalness><roughness>0.3</roughness></metal></pbr></material>
           </visual>
           <visual name="cam_bracket_right">
-            <pose>0.335 -0.125 0.215 0 0.55 0</pose>
-            <geometry><box><size>0.022 0.016 0.088</size></box></geometry>
-            <material><ambient>0.25 0.28 0.32 1</ambient><diffuse>0.38 0.42 0.48 1</diffuse></material>
+            <pose>0.350 -0.125 0.214 0 0.68 0</pose>
+            <geometry><box><size>0.018 0.016 0.088</size></box></geometry>
+            <material><ambient>0.30 0.34 0.38 1</ambient><diffuse>0.48 0.52 0.58 1</diffuse><pbr><metal><metalness>0.8</metalness><roughness>0.3</roughness></metal></pbr></material>
           </visual>
     
           <!-- COTS Red E-STOP Mushroom Button (>=40mm diameter) -->
@@ -563,12 +606,17 @@
             <geometry><cylinder><radius>0.007</radius><length>0.015</length></cylinder></geometry>
             <material><ambient>0.04 0.04 0.05 1</ambient><diffuse>0.08 0.08 0.10 1</diffuse></material>
           </visual>
+          <visual name="ov9281_left_optic">
+            <pose>0.382 0.125 0.253 0 1.7108 0</pose>
+            <geometry><cylinder><radius>0.0055</radius><length>0.003</length></cylinder></geometry>
+            <material><ambient>0.02 0.10 0.22 1</ambient><diffuse>0.05 0.25 0.55 1</diffuse><specular>0.9 0.9 1.0 1</specular></material>
+          </visual>
           <visual name="ov9281_left_acrylic_box">
             <pose>0.372 0.125 0.255 0 0.14 0</pose>
             <geometry><box><size>0.036 0.036 0.036</size></box></geometry>
-            <transparency>0.78</transparency>
+            <transparency>0.86</transparency>
             <cast_shadows>false</cast_shadows>
-            <material><ambient>0.35 0.80 0.98 0.25</ambient><diffuse>0.55 0.88 1.0 0.22</diffuse><specular>0.7 0.7 0.7 1</specular></material>
+            <material><ambient>0.35 0.80 0.98 0.16</ambient><diffuse>0.55 0.88 1.0 0.15</diffuse><specular>0.8 0.8 0.8 1</specular></material>
           </visual>
           <sensor name="ov9281_left" type="camera">
             <pose>0.370 0.125 0.255 0 0.14 0</pose>
@@ -594,12 +642,17 @@
             <geometry><cylinder><radius>0.007</radius><length>0.015</length></cylinder></geometry>
             <material><ambient>0.04 0.04 0.05 1</ambient><diffuse>0.08 0.08 0.10 1</diffuse></material>
           </visual>
+          <visual name="ov9281_right_optic">
+            <pose>0.382 -0.125 0.253 0 1.7108 0</pose>
+            <geometry><cylinder><radius>0.0055</radius><length>0.003</length></cylinder></geometry>
+            <material><ambient>0.02 0.10 0.22 1</ambient><diffuse>0.05 0.25 0.55 1</diffuse><specular>0.9 0.9 1.0 1</specular></material>
+          </visual>
           <visual name="ov9281_right_acrylic_box">
             <pose>0.372 -0.125 0.255 0 0.14 0</pose>
             <geometry><box><size>0.036 0.036 0.036</size></box></geometry>
-            <transparency>0.78</transparency>
+            <transparency>0.86</transparency>
             <cast_shadows>false</cast_shadows>
-            <material><ambient>0.35 0.80 0.98 0.25</ambient><diffuse>0.55 0.88 1.0 0.22</diffuse><specular>0.7 0.7 0.7 1</specular></material>
+            <material><ambient>0.35 0.80 0.98 0.16</ambient><diffuse>0.55 0.88 1.0 0.15</diffuse><specular>0.8 0.8 0.8 1</specular></material>
           </visual>
           <sensor name="ov9281_right" type="camera">
             <pose>0.370 -0.125 0.255 0 0.14 0</pose>
@@ -812,13 +865,46 @@
             <pose>0.230 0.0 0.0 0 0 0</pose>
             <geometry><box><size>0.180 0.210 0.070</size></box></geometry>
           </collision>
-          <visual name="conveyor_vis">
-            <pose>0.150 0.0 0.0 0 0 0</pose>
-            <geometry><box><size>0.340 0.210 0.080</size></box></geometry>
-            <material>
-              <ambient>0.18 0.42 0.68 1</ambient><diffuse>0.24 0.54 0.84 1</diffuse>
-              <pbr><metal><metalness>0.55</metalness><roughness>0.38</roughness></metal></pbr>
-            </material>
+          <visual name="conveyor_bed_vis">
+            <pose>0.150 0.0 -0.022 0 0 0</pose>
+            <geometry><box><size>0.330 0.194 0.014</size></box></geometry>
+            <material><ambient>0.38 0.42 0.46 1</ambient><diffuse>0.56 0.60 0.65 1</diffuse><pbr><metal><metalness>0.75</metalness><roughness>0.32</roughness></metal></pbr></material>
+          </visual>
+          <visual name="conveyor_belt_vis">
+            <pose>0.150 0.0 -0.008 0 0 0</pose>
+            <geometry><box><size>0.315 0.174 0.012</size></box></geometry>
+            <material><ambient>0.06 0.06 0.07 1</ambient><diffuse>0.10 0.10 0.12 1</diffuse><pbr><metal><metalness>0.05</metalness><roughness>0.85</roughness></metal></pbr></material>
+          </visual>
+          <visual name="conveyor_side_left">
+            <pose>0.150 0.101 0.0 0 0 0</pose>
+            <geometry><box><size>0.340 0.008 0.076</size></box></geometry>
+            <material><ambient>0.14 0.36 0.62 1</ambient><diffuse>0.20 0.50 0.82 1</diffuse><pbr><metal><metalness>0.60</metalness><roughness>0.35</roughness></metal></pbr></material>
+          </visual>
+          <visual name="conveyor_side_right">
+            <pose>0.150 -0.101 0.0 0 0 0</pose>
+            <geometry><box><size>0.340 0.008 0.076</size></box></geometry>
+            <material><ambient>0.14 0.36 0.62 1</ambient><diffuse>0.20 0.50 0.82 1</diffuse><pbr><metal><metalness>0.60</metalness><roughness>0.35</roughness></metal></pbr></material>
+          </visual>
+          <visual name="conveyor_cleat_1"><pose>0.025 0.0 0.007 0 0 0</pose><geometry><box><size>0.010 0.170 0.018</size></box></geometry><material><ambient>0.88 0.62 0.04 1</ambient><diffuse>0.98 0.74 0.08 1</diffuse></material></visual>
+          <visual name="conveyor_cleat_2"><pose>0.080 0.0 0.007 0 0 0</pose><geometry><box><size>0.010 0.170 0.018</size></box></geometry><material><ambient>0.88 0.62 0.04 1</ambient><diffuse>0.98 0.74 0.08 1</diffuse></material></visual>
+          <visual name="conveyor_cleat_3"><pose>0.135 0.0 0.007 0 0 0</pose><geometry><box><size>0.010 0.170 0.018</size></box></geometry><material><ambient>0.88 0.62 0.04 1</ambient><diffuse>0.98 0.74 0.08 1</diffuse></material></visual>
+          <visual name="conveyor_cleat_4"><pose>0.190 0.0 0.007 0 0 0</pose><geometry><box><size>0.010 0.170 0.018</size></box></geometry><material><ambient>0.88 0.62 0.04 1</ambient><diffuse>0.98 0.74 0.08 1</diffuse></material></visual>
+          <visual name="conveyor_cleat_5"><pose>0.245 0.0 0.007 0 0 0</pose><geometry><box><size>0.010 0.170 0.018</size></box></geometry><material><ambient>0.88 0.62 0.04 1</ambient><diffuse>0.98 0.74 0.08 1</diffuse></material></visual>
+          <visual name="conveyor_cleat_6"><pose>0.295 0.0 0.007 0 0 0</pose><geometry><box><size>0.010 0.170 0.018</size></box></geometry><material><ambient>0.88 0.62 0.04 1</ambient><diffuse>0.98 0.74 0.08 1</diffuse></material></visual>
+          <visual name="conveyor_scoop_blade">
+            <pose>0.320 0.0 -0.028 0 0.25 0</pose>
+            <geometry><box><size>0.036 0.206 0.007</size></box></geometry>
+            <material><ambient>0.55 0.58 0.62 1</ambient><diffuse>0.75 0.78 0.82 1</diffuse><pbr><metal><metalness>0.85</metalness><roughness>0.25</roughness></metal></pbr></material>
+          </visual>
+          <visual name="conveyor_hinge_axle">
+            <pose>0.000 0.0 0.000 1.5708 0 0</pose>
+            <geometry><cylinder><radius>0.009</radius><length>0.220</length></cylinder></geometry>
+            <material><ambient>0.40 0.44 0.48 1</ambient><diffuse>0.60 0.64 0.68 1</diffuse><pbr><metal><metalness>0.85</metalness><roughness>0.25</roughness></metal></pbr></material>
+          </visual>
+          <visual name="conveyor_front_roller">
+            <pose>0.305 0.0 -0.008 1.5708 0 0</pose>
+            <geometry><cylinder><radius>0.012</radius><length>0.188</length></cylinder></geometry>
+            <material><ambient>0.40 0.44 0.48 1</ambient><diffuse>0.60 0.64 0.68 1</diffuse></material>
           </visual>
           <visual name="conveyor_drive_motor">
             <pose>0.275 0.130 0.010 1.5708 0 0</pose>

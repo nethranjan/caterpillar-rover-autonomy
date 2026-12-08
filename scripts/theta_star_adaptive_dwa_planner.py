@@ -123,6 +123,7 @@ class ThetaStarAdaptiveDwaNode(Node):
         self._cached_plan_goal: Optional[Tuple[float, float]] = None
         self._plan_tick = 0
         self._last_cmd = (0.0, 0.0)
+        self._pivot_dir = 0
         self._escape_until_ns = 0
         self._escape_cooldown_ns = 0
         self._escape_vw = (0.0, 0.0)
@@ -434,22 +435,27 @@ class ThetaStarAdaptiveDwaNode(Node):
         res = self.costmap.info.resolution
         h, w = planning_grid.shape
         sx_i, sy_i = math.floor(start_xy[0] / res), math.floor(start_xy[1] / res)
-        if 0 <= sx_i < w and 0 <= sy_i < h and planning_grid[sy_i, sx_i] >= 95:
-            best_pt = None
-            best_d2 = 1e9
-            for rad in range(1, 13):
-                for dy in range(-rad, rad + 1):
-                    for dx in range(-rad, rad + 1):
-                        nx_i, ny_i = sx_i + dx, sy_i + dy
-                        if 0 <= nx_i < w and 0 <= ny_i < h and 0 <= planning_grid[ny_i, nx_i] < 95:
-                            d2 = dx * dx + dy * dy
-                            if d2 < best_d2:
-                                best_d2 = d2
-                                best_pt = ((nx_i + 0.5) * res, (ny_i + 0.5) * res)
-                if best_pt is not None:
-                    route = plan_route(planning_grid, res, best_pt, goal_xy)
-                    if route:
-                        return [start_xy] + route
+        cands = []
+        for dy in range(-14, 15):
+            for dx in range(-14, 15):
+                if dx == 0 and dy == 0:
+                    continue
+                nx_i, ny_i = sx_i + dx, sy_i + dy
+                if 0 <= nx_i < w and 0 <= ny_i < h and 0 <= planning_grid[ny_i, nx_i] < 95:
+                    d2 = dx * dx + dy * dy
+                    if d2 <= 196:
+                        cands.append((d2, int(planning_grid[ny_i, nx_i]), (nx_i + 0.5) * res, (ny_i + 0.5) * res))
+        cands.sort(key=lambda t: (t[0], t[1]))
+        tried = []
+        for _, _, px, py in cands:
+            if any(math.hypot(px - tx, py - ty) < 0.22 for tx, ty in tried):
+                continue
+            tried.append((px, py))
+            route = plan_route(planning_grid, res, (px, py), goal_xy)
+            if route:
+                return [start_xy] + route
+            if len(tried) >= 6:
+                break
         return []
 
     def _compute_torque_telemetry(self, cmd_vx: float, cmd_wz: float) -> dict:
@@ -560,18 +566,15 @@ class ThetaStarAdaptiveDwaNode(Node):
         dt = min(.04, self.costmap.info.resolution / (2 * max(.05, abs(v) + .5 * abs(w))))
         brake_time = max(abs(v) / decel, abs(w) / 2.0)
         elapsed = 0.0
-        res = self.costmap.info.resolution
-        gh, gw = self.grid_np.shape
+        unknown_block = abs(v) >= 0.01
         while elapsed <= duration + brake_time:
             scale = 1.0 if elapsed <= duration else max(0.0, 1 - (elapsed - duration) / max(.001, brake_time))
             in_escape_win = escaping_fringe and (elapsed < 0.45 or abs(v) < 0.02)
             for off in (-.16, 0.0, .15):
-                px_o, py_o = x + off * math.cos(yaw), y + off * math.sin(yaw)
-                ix, iy = math.floor(px_o / res), math.floor(py_o / res)
-                raw_c = int(self.grid_np[iy, ix]) if (0 <= ix < gw and 0 <= iy < gh) else -1
-                if raw_c < 0:
+                c = self._point_cost(x + off * math.cos(yaw), y + off * math.sin(yaw))
+                if unknown_block and c < 0:
                     return False
-                if not in_escape_win and raw_c >= 95:
+                if not in_escape_win and c >= 95:
                     return False
             yaw += w * scale * dt
             x += v * scale * math.cos(yaw) * dt
@@ -586,9 +589,13 @@ class ThetaStarAdaptiveDwaNode(Node):
         v = prev_v + max(-dv_max, min(dv_max, target_v - prev_v))
         w = prev_w + max(-dw_max, min(dw_max, target_w - prev_w))
         if not self._motion_safe(v, w):
-            self._last_cmd = (0.0, 0.0)
-            self._escape_until_ns = 0
-            return 0.0, 0.0
+            # Try scaled step-down before slamming all velocity to zero
+            if abs(v) > 0.08 and self._motion_safe(0.5 * v, w):
+                v = 0.5 * v
+            else:
+                self._last_cmd = (0.0, 0.0)
+                self._escape_until_ns = 0
+                return 0.0, 0.0
         self._last_cmd = (v, w)
         return v, w
 
@@ -626,8 +633,8 @@ class ThetaStarAdaptiveDwaNode(Node):
             front_ir_danger = min(self.sharp_min_fl, self.sharp_min_fr) < front_cutoff
             front_tof_danger = front_tof_min < front_cutoff
             front_danger = front_ir_danger or front_tof_danger
-            in_exc_zone = (rx >= 7.35) or (self.torque_profile == "DIG_HIGH_TORQUE")
-            crater_danger = (not in_exc_zone) and (max(self.crater_max_cl, self.crater_max_cr) > (r_flat + 0.095))
+            in_obs_zone = (2.10 < rx < 7.35) and (self.torque_profile != "DIG_HIGH_TORQUE")
+            crater_danger = in_obs_zone and (max(self.crater_max_cl, self.crater_max_cr) > (r_flat + 0.075))
             if front_danger or crater_danger:
                 # Only reverse if rear hopper space & rear ToF aren't blocked
                 rev_v = -0.16 if self._rear_clear(rx, ry, ryaw) else 0.0
@@ -644,21 +651,39 @@ class ThetaStarAdaptiveDwaNode(Node):
                 cmd.linear.x, cmd.angular.z = v, w
                 return cmd
 
-        # 2. Pure in-place pivot for large heading errors (> 65 deg), checking rear tail swing
-        if abs(heading_err) > math.radians(65.0):
-            turn_w = max(-self.max_hw_omega, min(self.max_hw_omega, 2.0 * heading_err))
+        # 2. Pure in-place pivot only for very large heading errors (> 105 deg), with turn-direction hysteresis;
+        #    for 65..105 deg let DWA carve a fast forward turning arc so the rover maintains momentum.
+        if abs(heading_err) > math.radians(105.0):
+            prev_pdir = getattr(self, "_pivot_dir", 0)
+            if abs(heading_err) > math.radians(135.0) and prev_pdir != 0:
+                p_sign = float(prev_pdir)
+            else:
+                p_sign = 1.0 if heading_err >= 0.0 else -1.0
+                self._pivot_dir = int(p_sign)
+            turn_w = p_sign * max(0.55, min(1.25, min(self.max_hw_omega, 2.0 * abs(heading_err))))
             start_thresh = 99 if self._point_cost(rx, ry) >= 95 else 95
             if self._pivot_clear(rx, ry, ryaw, turn_w, thresh=start_thresh):
-                self._dwa_blocked_flag = False
                 v, w = self._ramp_cmd(0.0, turn_w)
-                cmd.linear.x, cmd.angular.z = v, w
-                return cmd
+                if w == 0.0 and self._motion_safe(0.0, 0.55 * p_sign, duration=0.35):
+                    v, w = 0.0, 0.55 * p_sign
+                    self._last_cmd = (v, w)
+                if w != 0.0:
+                    self._dwa_blocked_flag = False
+                    cmd.linear.x, cmd.angular.z = v, w
+                    return cmd
             if abs(heading_err) > math.radians(130.0) and self._pivot_clear(rx, ry, ryaw, -turn_w, thresh=start_thresh):
-                self._dwa_blocked_flag = False
                 v, w = self._ramp_cmd(0.0, -turn_w)
-                cmd.linear.x, cmd.angular.z = v, w
-                return cmd
+                if w == 0.0 and self._motion_safe(0.0, -0.55 * p_sign, duration=0.35):
+                    v, w = 0.0, -0.55 * p_sign
+                    self._last_cmd = (v, w)
+                if w != 0.0:
+                    self._pivot_dir = -int(p_sign)
+                    self._dwa_blocked_flag = False
+                    cmd.linear.x, cmd.angular.z = v, w
+                    return cmd
             # Otherwise fall through to DWA to inch clear instead of swinging rear hopper into obstacle
+        else:
+            self._pivot_dir = 0
 
         # 3. Smooth proximity speed throttling (costmap + front/side ToF)
         max_cost_ahead = 0
@@ -673,27 +698,27 @@ class ThetaStarAdaptiveDwaNode(Node):
             dual_active
             and gap_info is not None
             and gap_info[2] > 90.0
-            and front_tof_min >= 1.15
+            and front_tof_min >= 1.10
         )
         v_cap = eff_speed_limit
         if max_cost_ahead >= 90:
-            v_cap = min(v_cap, 0.28)
-        elif max_cost_ahead >= (68 if dual_clear_corridor else 45):
-            v_cap = min(v_cap, 0.48)
-        if front_tof_min < 1.30:
-            tof_cap = 0.22 + (eff_speed_limit - 0.22) * max(0.0, min(1.0, (front_tof_min - 0.35) / 0.95))
+            v_cap = min(v_cap, 0.30)
+        elif max_cost_ahead >= (78 if dual_clear_corridor else 62):
+            v_cap = min(v_cap, 0.50)
+        if front_tof_min < 1.10:
+            tof_cap = 0.24 + (eff_speed_limit - 0.24) * max(0.0, min(1.0, (front_tof_min - 0.35) / 0.75))
             v_cap = min(v_cap, tof_cap)
-        if min(tof_l, tof_r) < 0.45:
-            v_cap = min(v_cap, 0.34)
+        if min(tof_l, tof_r) < 0.42:
+            v_cap = min(v_cap, 0.36)
         # Turn-aware cornering cap: shed speed before sharp bends near obstacles
-        if abs(heading_err) > 0.65 and (max_cost_ahead >= 55 or front_tof_min < 1.45):
+        if abs(heading_err) > 0.65 and (max_cost_ahead >= 60 or front_tof_min < 1.35):
             v_cap = min(v_cap, max(0.24, eff_speed_limit * (1.0 - 0.35 * min(1.0, abs(heading_err) / 1.5))))
 
-        # 4. Vectorized 3-Circle Footprint Dynamic-Window DWA Rollout (1.20 s horizon)
+        # 4. Vectorized 3-Circle Footprint Dynamic-Window DWA Rollout (1.05 s horizon)
         # Footprint circles: (-0.16, 0.0, +0.15) with 0.34 m inflation cover [-0.50, +0.49] m (actual -0.485..+0.462 m)
         prev_v, prev_w = self.actual_vx, self.actual_wz
-        dv_win = self.max_lin_accel * self.dt_ctrl
-        dw_win = self.max_ang_accel * self.dt_ctrl
+        dv_win = max(0.22, self.max_lin_accel * self.dt_ctrl * 1.4)
+        dw_win = max(0.95, self.max_ang_accel * self.dt_ctrl * 2.5)
         min_v_roll = 0.0
         v_lo = max(min_v_roll, min(v_cap, prev_v - dv_win))
         v_hi = max(v_lo, min(v_cap, prev_v + dv_win))
@@ -706,10 +731,18 @@ class ThetaStarAdaptiveDwaNode(Node):
             v_vals = np.unique(np.concatenate((np.array([0.0, 0.5 * v_lo], dtype=np.float32), v_core)))
         else:
             v_vals = v_core
-        w_vals = np.linspace(w_lo, w_hi, 11, dtype=np.float32)
+        w_vals = np.linspace(w_lo, w_hi, 13, dtype=np.float32)
         vv, ww = np.meshgrid(v_vals, w_vals, indexing="ij")
         v_flat = vv.ravel()
         w_flat = ww.ravel()
+        # Extra pivot/creep candidates help when the main window is biased forward but blocked.
+        start_probe = self._point_cost(rx, ry)
+        if max_cost_ahead >= 35 or abs(heading_err) > math.radians(30.0) or start_probe >= 50:
+            v_p = np.array([0.0, 0.04, 0.08, 0.12], dtype=np.float32)
+            w_p = np.linspace(-self.max_hw_omega, self.max_hw_omega, 17, dtype=np.float32)
+            pv, pw = np.meshgrid(v_p, w_p, indexing="ij")
+            v_flat = np.concatenate([v_flat, pv.ravel()])
+            w_flat = np.concatenate([w_flat, pw.ravel()])
         n_traj = v_flat.size
 
         px = np.full(n_traj, rx, dtype=np.float32)
@@ -723,10 +756,10 @@ class ThetaStarAdaptiveDwaNode(Node):
         # If rover is already inside an inflated cell, allow exiting within 0.45s into free space
         cy0, sy0 = math.cos(ryaw), math.sin(ryaw)
         start_cost = max(self._point_cost(rx + off * cy0, ry + off * sy0) for off in (-.16, 0.0, .15))
-        escaping_fringe = start_cost >= 95
-        hard_thresh = 101 if escaping_fringe else 95
+        escaping_fringe = start_cost >= 80
+        hard_thresh = 101 if start_cost >= 95 else 95
 
-        for step_i in range(16):
+        for step_i in range(14):
             pyaw += w_flat * dt_sim
             c_y = np.cos(pyaw)
             s_y = np.sin(pyaw)
@@ -740,14 +773,14 @@ class ThetaStarAdaptiveDwaNode(Node):
 
             step_limit = 101 if (escaping_fringe and step_i < 6) else 95
             blocked |= (c_step >= step_limit)
-            clear_pen += c_step * 0.0045 + np.maximum(0.0, c_step - 82.0) * 0.04
+            clear_pen += c_step * 0.0080 + np.maximum(0.0, c_step - 60.0) * 0.05
 
         # Terminal braking tail: a trajectory is admissible only if it can stop.
         bv, bw = v_flat.copy(), w_flat.copy()
         dt_brake = np.float32(0.08)
-        decel_step = np.float32(0.65) * dt_brake
-        ang_decel_step = np.float32(2.0) * dt_brake
-        for _ in range(14):
+        decel_step = np.float32(0.95) * dt_brake
+        ang_decel_step = np.float32(2.6) * dt_brake
+        for _ in range(10):
             bv = np.maximum(0.0, bv - decel_step)
             bw = np.sign(bw) * np.maximum(0.0, np.abs(bw) - ang_decel_step)
             pyaw += bw * dt_brake
@@ -759,16 +792,66 @@ class ThetaStarAdaptiveDwaNode(Node):
             ys_b = (py[None, :] + offsets * sy[None, :]).ravel()
             blocked |= self._sample_grid_batch(xs_b, ys_b).reshape(3, n_traj).max(axis=0) >= 95
         valid = ~blocked
+        # Reject ineffective v=0 micro-jitter (|w| < 0.45 rad/s stalls skid-steer on sand)
+        valid &= ~((v_flat < 0.02) & (np.abs(w_flat) < 0.45) & (np.hypot(tx - rx, ty - ry) > 0.35))
+        if (
+            not np.any(valid & (v_flat >= 0.04))
+            and start_cost < 95
+            and abs(heading_err) < math.radians(75.0)
+            and front_tof_min >= 0.42
+            and min(self.sharp_min_fl, self.sharp_min_fr) >= 0.36
+        ):
+            # Tight C-space bend: check short 0.45s crawl + full braking tail within < 95
+            vc = np.array([0.08, 0.14, 0.18], dtype=np.float32)
+            wc = np.linspace(-0.85, 0.85, 11, dtype=np.float32)
+            cv_m, cw_m = np.meshgrid(vc, wc, indexing="ij")
+            vf_c, wf_c = cv_m.ravel(), cw_m.ravel()
+            px_c = np.full(vf_c.size, rx, dtype=np.float32)
+            py_c = np.full(vf_c.size, ry, dtype=np.float32)
+            pyaw_c = np.full(vf_c.size, ryaw, dtype=np.float32)
+            blk_c = np.zeros(vf_c.size, dtype=bool)
+            pen_c = np.zeros(vf_c.size, dtype=np.float32)
+            for _ in range(6):
+                pyaw_c += wf_c * dt_sim
+                cy_c, sy_c = np.cos(pyaw_c), np.sin(pyaw_c)
+                px_c += vf_c * cy_c * dt_sim
+                py_c += vf_c * sy_c * dt_sim
+                xs_c = (px_c[None, :] + offsets * cy_c[None, :]).ravel()
+                ys_c = (py_c[None, :] + offsets * sy_c[None, :]).ravel()
+                cs_c = self._sample_grid_batch(xs_c, ys_c).reshape(3, vf_c.size).max(axis=0)
+                blk_c |= (cs_c >= 95)
+                pen_c += cs_c * 0.012 + np.maximum(0.0, cs_c - 60.0) * 0.06
+            bv_c = vf_c.copy()
+            for _ in range(3):
+                bv_c = np.maximum(0.0, bv_c - decel_step)
+                cy_c, sy_c = np.cos(pyaw_c), np.sin(pyaw_c)
+                px_c += bv_c * cy_c * dt_brake
+                py_c += bv_c * sy_c * dt_brake
+                xs_c = (px_c[None, :] + offsets * cy_c[None, :]).ravel()
+                ys_c = (py_c[None, :] + offsets * sy_c[None, :]).ravel()
+                blk_c |= self._sample_grid_batch(xs_c, ys_c).reshape(3, vf_c.size).max(axis=0) >= 95
+            if np.any(~blk_c):
+                v_flat, w_flat = vf_c, wf_c
+                px, py, pyaw = px_c, py_c, pyaw_c
+                clear_pen = pen_c
+                valid = ~blk_c
         if not np.any(valid):
             self._dwa_blocked_flag = True
             turn_w = 1.25 if heading_err >= 0 else -1.25
+            # Prefer pivoting in place; if the inflated start cell blocks pivots, still
+            # command a slow pivot (unknown sweep is allowed at v=0) to regain heading.
             if self._pivot_clear(rx, ry, ryaw, turn_w, thresh=hard_thresh):
                 v, w = self._ramp_cmd(0.0, turn_w)
             elif self._pivot_clear(rx, ry, ryaw, -turn_w, thresh=hard_thresh):
                 v, w = self._ramp_cmd(0.0, -turn_w)
+            elif self._rear_clear(rx, ry, ryaw):
+                v, w = self._ramp_cmd(-0.16, 0.45 * turn_w)
             else:
-                rev_v = -0.14 if self._rear_clear(rx, ry, ryaw) else 0.0
-                v, w = self._ramp_cmd(rev_v, turn_w)
+                # Last resort: a slow crawl arc to break symmetry / let decay clear ghosts.
+                v, w = self._ramp_cmd(0.03, turn_w)
+                if v == 0.0 and w == 0.0:
+                    self._last_cmd = (0.0, turn_w * 0.4)
+                    v, w = 0.0, turn_w * 0.4
             cmd.linear.x, cmd.angular.z = v, w
             return cmd
         self._dwa_blocked_flag = False
@@ -811,19 +894,40 @@ class ThetaStarAdaptiveDwaNode(Node):
         cand_v = float(v_flat[best_idx])
         cand_w = float(w_flat[best_idx])
 
-        # If forward DWA picked v ~ 0 (e.g. blocked by an un-swept unknown sector or close rock),
-        # sweep at a torque-effective angular rate (>= 0.48 rad/s) so wheel friction doesn't stall sensors.
+        # If forward DWA picked v ~ 0 (e.g. long braking tail touched fringe while path is locally clear),
+        # first try a short-horizon curving crawl arc before pivoting in place so the rover doesn't circle endlessly.
         if cand_v < 0.05:
-            sweep_dir = 1.0 if heading_err >= 0.0 else -1.0
-            if abs(heading_err) < math.radians(10.0):
-                sweep_dir = 1.0 if tof_fl >= tof_fr else -1.0
-            turn_w = sweep_dir * max(0.55, min(1.10, abs(2.0 * heading_err)))
-            if self._pivot_clear(rx, ry, ryaw, turn_w, thresh=hard_thresh):
-                cand_v, cand_w = 0.0, turn_w
-            elif self._pivot_clear(rx, ry, ryaw, -turn_w, thresh=hard_thresh):
-                cand_v, cand_w = 0.0, -turn_w
+            best_creep = None
+            if front_tof_min >= 0.48 and min(self.sharp_min_fl, self.sharp_min_fr) >= 0.38:
+                sgn_h = 1.0 if heading_err >= 0 else -1.0
+                for test_w in (0.0, 0.55 * sgn_h, -0.55 * sgn_h, 0.95 * sgn_h, -0.95 * sgn_h):
+                    if self._motion_safe(0.20, test_w, duration=0.40):
+                        best_creep = (0.20, test_w)
+                        break
+            if best_creep is not None:
+                cand_v, cand_w = best_creep
+            else:
+                sweep_dir = 1.0 if heading_err >= 0.0 else -1.0
+                if abs(heading_err) < math.radians(10.0):
+                    sweep_dir = 1.0 if tof_fl >= tof_fr else -1.0
+                turn_w = sweep_dir * max(0.60, min(1.25, abs(2.0 * heading_err)))
+                if self._pivot_clear(rx, ry, ryaw, turn_w, thresh=hard_thresh):
+                    cand_v, cand_w = 0.0, turn_w
+                elif self._pivot_clear(rx, ry, ryaw, -turn_w, thresh=hard_thresh):
+                    cand_v, cand_w = 0.0, -turn_w
 
         v, w = self._ramp_cmd(cand_v, cand_w)
+        if v == 0.0 and w == 0.0 and math.hypot(tx - rx, ty - ry) > 0.35:
+            turn_w = 0.90 if heading_err >= 0.0 else -0.90
+            if self._pivot_clear(rx, ry, ryaw, turn_w, thresh=99):
+                v, w = 0.0, turn_w
+            elif self._pivot_clear(rx, ry, ryaw, -turn_w, thresh=99):
+                v, w = 0.0, -turn_w
+            elif self._rear_clear(rx, ry, ryaw, thresh=99):
+                v, w = -0.16, 0.45 * turn_w
+            else:
+                v, w = 0.0, math.copysign(0.75, turn_w)
+            self._last_cmd = (v, w)
         cmd.linear.x, cmd.angular.z = v, w
         return cmd
 
@@ -835,22 +939,24 @@ class ThetaStarAdaptiveDwaNode(Node):
         rx, ry, ryaw = self.rover_world
         tx, ty = target_xy
         dist = math.hypot(tx - rx, ty - ry)
-        if dist > 0.18:
-            return self._adaptive_dwa(target_xy, speed_override=min(self.speed_limit, 0.28))
+        if dist > 0.22:
+            return self._adaptive_dwa(target_xy, speed_override=min(self.speed_limit, 0.36))
 
         yaw_err = normalize_angle(target_yaw - ryaw)
-        if abs(yaw_err) <= 0.045:
+        if abs(yaw_err) <= 0.06:
             self._last_cmd = (0.0, 0.0)
             return cmd
 
-        turn_w = max(-1.10, min(1.10, 2.2 * yaw_err))
-        if abs(turn_w) < 0.28:
-            turn_w = math.copysign(0.28, yaw_err)
+        turn_w = max(-1.30, min(1.30, 2.8 * yaw_err))
+        if abs(turn_w) < 0.35:
+            turn_w = math.copysign(0.35, yaw_err)
         start_thresh = 99 if self._point_cost(rx, ry) >= 95 else 95
         if self._pivot_clear(rx, ry, ryaw, turn_w, thresh=start_thresh):
             v, w = self._ramp_cmd(0.0, turn_w)
-        elif abs(yaw_err) > 2.2 and self._pivot_clear(rx, ry, ryaw, -turn_w, thresh=start_thresh):
+        elif abs(yaw_err) > 2.0 and self._pivot_clear(rx, ry, ryaw, -turn_w, thresh=start_thresh):
             v, w = self._ramp_cmd(0.0, -turn_w)
+        elif self._motion_safe(0.14, 0.45 * math.copysign(1.0, yaw_err), duration=0.35):
+            v, w = self._ramp_cmd(0.14, 0.45 * math.copysign(1.0, yaw_err))
         else:
             v, w = 0.0, 0.0
             self._last_cmd = (0.0, 0.0)
@@ -880,10 +986,10 @@ class ThetaStarAdaptiveDwaNode(Node):
 
         # If target ended up slightly ahead of us, nudge forward slowly; otherwise reverse straight
         if s_along > 0.08:
-            target_v = min(self.speed_limit, 0.16)
+            target_v = min(self.speed_limit, 0.18)
             desired_yaw = normalize_angle(target_yaw + max(-0.35, min(0.35, 0.9 * e_lat)))
         else:
-            v_mag = min(self.speed_limit, max(0.11, min(0.26, 0.48 * max(abs(s_along), dist))))
+            v_mag = min(self.speed_limit, max(0.14, min(0.32, 0.55 * max(abs(s_along), dist))))
             target_v = -v_mag
             desired_yaw = normalize_angle(target_yaw - max(-0.35, min(0.35, 0.95 * e_lat)))
 
@@ -922,7 +1028,7 @@ class ThetaStarAdaptiveDwaNode(Node):
         start_thresh = 99 if self._point_cost(rx, ry) >= 95 else 95
 
         if abs(yaw_err) > 0.35:
-            turn_w = max(-0.95, min(0.95, 1.8 * yaw_err))
+            turn_w = max(-1.20, min(1.20, 2.2 * yaw_err))
             if self._pivot_clear(rx, ry, ryaw, turn_w, thresh=start_thresh):
                 v, w = self._ramp_cmd(0.0, turn_w)
                 cmd.linear.x, cmd.angular.z = v, w
@@ -1039,7 +1145,7 @@ class ThetaStarAdaptiveDwaNode(Node):
             c0 = (max(0, min(w - 1, int(ax / res))), max(0, min(h - 1, int(ay / res))))
             c1 = (max(0, min(w - 1, int(bx / res))), max(0, min(h - 1, int(by / res))))
             for cx, cy in line_cells(c0, c1):
-                if not (0 <= cx < w and 0 <= cy < h) or int(grid[cy, cx]) >= 93:
+                if not (0 <= cx < w and 0 <= cy < h) or int(grid[cy, cx]) >= 95:
                     return True
         return False
 
@@ -1303,11 +1409,13 @@ class ThetaStarAdaptiveDwaNode(Node):
                     )
 
         if use_global:
-            if math.dist((rx, ry), self._progress_xy) > .20:
+            if math.dist((rx, ry), self._progress_xy) > .22:
                 self._progress_xy, self._progress_s = (rx, ry), now_s
             if self._progress_s == 0.0:
                 self._progress_s = now_s
-            stalled = now_s - self._progress_s > 4.0
+            actively_turning = abs(self.actual_vx) < 0.06 and abs(self.actual_wz) > 0.35
+            # Bound spin time too so circling in place triggers avoidance & replanning
+            stalled = (now_s - self._progress_s) > (7.5 if actively_turning else 4.5)
             if stalled:
                 if len(self._cached_path) >= 2:
                     avoid, _, _ = self._polyline_lookahead(self._cached_path, rx, ry, .75)
@@ -1317,30 +1425,47 @@ class ThetaStarAdaptiveDwaNode(Node):
             path_blocked = self._path_is_blocked(self._cached_path, rx, ry)
             goal_moved = (
                 self._cached_plan_goal is None
-                or math.hypot(gx - self._cached_plan_goal[0], gy - self._cached_plan_goal[1]) > 0.20
+                or math.hypot(gx - self._cached_plan_goal[0], gy - self._cached_plan_goal[1]) > 0.25
             )
             cte_prev = 0.0
             if self._cached_path:
                 _, _, cte_prev = self._polyline_lookahead(self._cached_path, rx, ry, 0.8)
-            need_periodic = (cte_prev >= 0.35 and self._plan_tick % 25 == 0) or (self._plan_tick % 60 == 0)
-            if need_periodic or len(self._cached_path) < 2 or path_blocked or goal_moved or cte_prev > 0.55:
+            must_replan = len(self._cached_path) < 2 or path_blocked or goal_moved or cte_prev > 0.70
+            periodic_check = (not must_replan) and (self._plan_tick % 40 == 0)
+            if must_replan or periodic_check:
                 t0_plan = time.perf_counter()
-                self._cached_path = self._lazy_theta_star((rx, ry), (gx, gy))
-                self._cached_plan_goal = (gx, gy)
+                cand_path = self._lazy_theta_star((rx, ry), (gx, gy))
                 plan_ms = (time.perf_counter() - t0_plan) * 1000.0
-                if self.route_memory.active_recorder is not None:
-                    self.route_memory.active_recorder.set_planned_path(
-                        self._cached_path, planning_ms=plan_ms, is_replan=bool(path_blocked)
-                    )
+                accept_cand = bool(cand_path) and must_replan
+                if periodic_check and len(cand_path) >= 2:
+                    # Corridor hysteresis: compare remaining length from current pose, and never snap >75 deg off heading.
+                    near_i = min(range(len(self._cached_path)), key=lambda k: math.hypot(self._cached_path[k][0] - rx, self._cached_path[k][1] - ry))
+                    rem_pts = [(rx, ry)] + self._cached_path[near_i:]
+                    cur_len = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(rem_pts, rem_pts[1:]))
+                    cand_len = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(cand_path, cand_path[1:]))
+                    c_la, _, _ = self._polyline_lookahead(cand_path, rx, ry, 0.85)
+                    c_err = abs(normalize_angle(math.atan2(c_la[1] - ry, c_la[0] - rx) - ryaw))
+                    accept_cand = (cand_len < 0.72 * max(0.5, cur_len)) and (c_err < math.radians(75.0))
+                if accept_cand or (must_replan and not self._cached_path):
+                    self._cached_path = cand_path
+                    self._cached_plan_goal = (gx, gy)
+                    if self.route_memory.active_recorder is not None:
+                        self.route_memory.active_recorder.set_planned_path(
+                            self._cached_path, planning_ms=plan_ms, is_replan=bool(path_blocked)
+                        )
+                elif must_replan and path_blocked and not cand_path:
+                    # Drop blocked stale path so local DWA/escape drives clear instead of chasing dead waypoints
+                    self._cached_path = []
             self._plan_tick += 1
             path_pts = self._cached_path
             if not path_pts:
-                self.cmd_pub.publish(Twist())
-                return
-            self._publish_path_msg(path_pts, self.path_pub)
-
-            lookahead = 1.05 if self.actual_vx > 0.48 else 0.75
-            target, wp_idx, _ = self._polyline_lookahead(path_pts, rx, ry, lookahead)
+                self._avoid_regions.clear()
+                target = (gx, gy)
+                speed_override = min(self.speed_limit, 0.28)
+            else:
+                self._publish_path_msg(path_pts, self.path_pub)
+                lookahead = 1.05 if self.actual_vx > 0.48 else 0.75
+                target, wp_idx, _ = self._polyline_lookahead(path_pts, rx, ry, lookahead)
             if (now_s - self._last_route_status_s) >= 0.50 and self._active_segment_cfg is not None:
                 self._last_route_status_s = now_s
                 if self.replay_ctrl.last_val_reason == "halfway_rescan_to_berm":

@@ -436,6 +436,63 @@ class ProductionSafetyTests(unittest.TestCase):
         clusters, _ = obj._cluster_obstacles()
         self.assertTrue(any(c.get("dual_confirmed") and math.hypot(c["x"] - 3.803, c["y"] - 2.658) < 0.25 for c in clusters))
 
+    def test_crater_latched_against_free_rays_and_no_berm_craters(self):
+        from sensor_msgs.msg import PointCloud2
+        shape = (100, 180)
+        obj = SimpleNamespace(
+            RES_M=.05, nx=180, ny=100, ARENA_W_M=9.0, ARENA_H_M=5.0,
+            max_scan_range=4.5, clear_free_space=True, enforce_bounds=True,
+            rover_world=(2.0, 2.4, 0.0), rover_pitch=0.0, rover_roll=0.0, rover_wz=0.0,
+            _pose_history=[(5.0, 2.0, 2.4, 0.0, 0.0)],
+            camera_cal_failed=False, camera_degraded=False, _cloud_fresh=True,
+            last_cloud_stamp=None, last_cloud_rx_s=5.0, last_tof_stamp=None, last_tof_rx_s=5.0,
+            log_odds=np.zeros(shape, np.float32), ema_z=np.zeros(shape, np.float32),
+            plane_slope=np.zeros(shape, np.float32), hit_count=np.zeros(shape, np.int32),
+            crater_hits=np.zeros(shape, np.int32), crater_latched=np.zeros(shape, bool),
+            observed=np.zeros(shape, bool),
+            last_tof_hit_s=np.full(shape, -100.0, np.float32),
+            last_cam_obs_s=np.full(shape, -100.0, np.float32),
+            _k_hard=cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (17, 17)),
+            _k_crater=cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (23, 23)),
+            _wall_cells=3,
+            terrain_pub=SimpleNamespace(get_subscription_count=lambda: 0, publish=lambda m: None),
+            get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=5_000_000_000)),
+        )
+        obj._stamp_sec = ObstacleGapMapperNode._stamp_sec
+        obj._interpolate_pose = MethodType(ObstacleGapMapperNode._interpolate_pose, obj)
+        obj._mark_free_rays = MethodType(ObstacleGapMapperNode._mark_free_rays, obj)
+        obj._cluster_obstacles = MethodType(ObstacleGapMapperNode._cluster_obstacles, obj)
+        obj._build_inflated_costmap = MethodType(ObstacleGapMapperNode._build_inflated_costmap, obj)
+
+        # Crater in Obstacle Zone at world (3.92, 2.42) and adjacent (3.97, 2.42)
+        # Plus a negative outlier in Berm Construction Zone (wx=1.00, wy=0.75 -> base_x=-1.00, base_y=-1.65)
+        pts = np.array([
+            [1.92, 0.02, -0.10, 1.0, -0.10, 0.0],
+            [1.97, 0.02, -0.10, 1.0, -0.10, 0.0],
+            [-1.00, -1.65, -0.12, 1.0, -0.12, 0.0],
+        ], dtype=np.float32)
+        cloud = PointCloud2(width=3, height=1, point_step=24, row_step=72, is_dense=True, data=pts.tobytes())
+        cloud.header.stamp = Time(sec=5)
+        for _ in range(3):
+            ObstacleGapMapperNode._on_cloud(obj, cloud)
+
+        # Subsequent ground rays cast past (3.92, 2.42) out to wx=5.50 must not erase the latched crater
+        gnd = np.array([[3.50, 0.02, 0.00, 1.0, 0.00, 0.0]], dtype=np.float32)
+        gnd_cloud = PointCloud2(width=1, height=1, point_step=24, row_step=24, is_dense=True, data=gnd.tobytes())
+        gnd_cloud.header.stamp = Time(sec=5)
+        for _ in range(5):
+            ObstacleGapMapperNode._on_cloud(obj, gnd_cloud)
+
+        self.assertTrue(obj.crater_latched[int(2.42 / 0.05), int(3.92 / 0.05)])
+        self.assertFalse(np.any(obj.crater_latched[:, :int(2.10 / 0.05)]))
+        clusters, obs_bin = obj._cluster_obstacles()
+        self.assertTrue(any(c["type"] == "crater" and math.hypot(c["x"] - 3.92, c["y"] - 2.42) < 0.20 for c in clusters))
+        self.assertFalse(any(c["x"] <= 2.10 for c in clusters))
+        cm = obj._build_inflated_costmap(clusters, obs_bin)
+        cm_np = np.frombuffer(cm.data, dtype=np.int8).reshape(100, 180)
+        self.assertEqual(int(cm_np[int(2.42 / 0.05), int(3.92 / 0.05)]), 100)
+        self.assertLess(int(cm_np[int(0.75 / 0.05), int(1.00 / 0.05)]), 95)
+
 
 class ScenarioTests(unittest.TestCase):
     def test_loaded_scenario_mass_and_resources(self):

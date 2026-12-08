@@ -398,7 +398,7 @@ class StateEstimatorNode(Node):
             return
         t_d, depth_mm = self.depth_buf[-1]
         best_img = min(self.img_buf, key=lambda item: abs(item[0] - t_d))
-        if abs(best_img[0] - t_d) > 1e-6:
+        if abs(best_img[0] - t_d) > 0.005:
             return
 
         dh, dw = depth_mm.shape[:2]
@@ -433,11 +433,11 @@ class StateEstimatorNode(Node):
             self.prev_vo_depth = depth_mm
             return
 
-        valid_mask = ((self.prev_vo_depth > 400) & (self.prev_vo_depth < 3800)).astype(np.uint8) * 255
+        valid_mask = ((self.prev_vo_depth > 400) & (self.prev_vo_depth < 4000)).astype(np.uint8) * 255
         pts0 = cv2.goodFeaturesToTrack(
-            self.prev_vo_gray, maxCorners=60, qualityLevel=0.02, minDistance=14, mask=valid_mask
+            self.prev_vo_gray, maxCorners=80, qualityLevel=0.01, minDistance=10, mask=valid_mask
         )
-        if pts0 is None or len(pts0) < 16:
+        if pts0 is None or len(pts0) < 10:
             self.prev_vo_t = t_d
             self.prev_vo_pose = self.filter.state.copy()
             self.prev_vo_cov = self.filter.P.copy()
@@ -449,7 +449,7 @@ class StateEstimatorNode(Node):
             self.prev_vo_gray, gray_s, pts0, None, winSize=(15, 15), maxLevel=2
         )
         good = (status.reshape(-1) == 1) & (err.reshape(-1) < 12.0)
-        if int(np.count_nonzero(good)) < 14:
+        if int(np.count_nonzero(good)) < 10:
             self.prev_vo_t = t_d
             self.prev_vo_pose = self.filter.state.copy()
             self.prev_vo_cov = self.filter.P.copy()
@@ -469,7 +469,7 @@ class StateEstimatorNode(Node):
         vs = np.clip(np.round(p0[:, 1]).astype(int), 0, dh - 1)
         zs = self.prev_vo_depth[vs, us].astype(np.float64) * 0.001
         valid_z = (zs > 0.38) & (zs < 3.90)
-        if int(np.count_nonzero(valid_z)) < 12:
+        if int(np.count_nonzero(valid_z)) < 9:
             self.prev_vo_t = t_d
             self.prev_vo_pose = self.filter.state.copy()
             self.prev_vo_cov = self.filter.P.copy()
@@ -493,7 +493,7 @@ class StateEstimatorNode(Node):
             & (wx_f > 0.35) & (wx_f < 8.65)
             & (wy_f > 0.35) & (wy_f < 4.65)
         )
-        if int(np.count_nonzero(offworld_keep)) < 12:
+        if int(np.count_nonzero(offworld_keep)) < 9:
             self.prev_vo_t = t_d
             self.prev_vo_pose = self.filter.state.copy()
             self.prev_vo_cov = self.filter.P.copy()
@@ -511,7 +511,7 @@ class StateEstimatorNode(Node):
         ok, rvec, tvec, inliers = cv2.solvePnPRansac(
             obj_pts, img_pts, K_s, None, iterationsCount=25, reprojectionError=2.5, confidence=0.98
         )
-        if ok and inliers is not None and len(inliers) >= 12:
+        if ok and inliers is not None and len(inliers) >= 9:
             R_rel, _ = cv2.Rodrigues(rvec)
             t_cam = self.rect_R1.T @ (-R_rel.T @ tvec.reshape(3))
             R_cam = self.rect_R1.T @ R_rel.T @ self.rect_R1

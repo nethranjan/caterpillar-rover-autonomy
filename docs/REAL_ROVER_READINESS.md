@@ -1,0 +1,300 @@
+# Real-Rover Readiness Checklist
+
+Source: `caterpillar-rover-autonomy` @ `431ef71` (plus 9 uncommitted files).
+Scope: what must change for the 6 autonomy nodes in `launch/real_rover.launch.py`
+to drive the physical rover safely. Every item below has an acceptance test.
+
+---
+
+## Bottom line
+
+The autonomy stack is **topic-compatible** with real hardware, but the real rover
+**would not move today**. Three hard blockers, in order of severity:
+
+| # | Blocker | Why it stops the rover | Evidence |
+|---|---|---|---|
+| **B1** | **No IMU is ever published** | Planner requires `imu_age_s < 0.4`; sensor health false → `cmd_vel` forced to zero | `theta_star_adaptive_dwa_planner.py:246,251,1186` |
+| **B2** | **Stereo calibration is a placeholder** | Driver raises; no rectified images → no depth → no costmap → watchdog hold | `config/ov9281_stereo_calib.yaml:8` (`is_calibrated: false`), `ov9281_stereo_driver.py:64` |
+| **B3** | **Hardware sync unverified** | Driver raises before opening cameras | `real_rover.launch.py` `hardware_sync_verified=false`, `ov9281_stereo_driver.py:55` |
+
+B1 is the one that is easy to miss: firmware (`firmware/arduino_mega_skid_steer/arduino_mega_skid_steer.ino:465-470`)
+prints `TEL,...,` with **literal `nan` in every IR/IMU/power field**, and the bridge
+correctly refuses to publish non-finite sensors (`arduino_hardware_bridge.py:387-389`).
+So `imu` never appears on the topic graph, and the planner's watchdog holds zero twist
+by design. The rover will sit still and look "stuck" even with perfect cameras.
+
+There is also a **mission-phase behavior** to be aware of: `conveyor`/`hopper` commands
+on unconfigured firmware return `ERR,EXCAVATION_IO_UNCONFIGURED`
+(`arduino_mega_skid_steer.ino:261,269`), so the dig/dump phases will stop and report
+rather than fake success. That is intentional; do not "fix" it by stubbing values.
+
+---
+
+## Topic contract: sim vs real
+
+Consumers: all 6 nodes. "Real status" is today's hardware.
+
+| Topic | Sim provider | Real provider | Real status |
+|---|---|---|---|
+| `ov9281_left/right/image_raw` | Gazebo camera | `ov9281_stereo_driver.py` | ⚠️ blocked by B2/B3 |
+| `ov9281_left/right/camera_info` | Gazebo camera | same driver | ⚠️ template values |
+| `imu` | Gazebo IMU plugin | Arduino `TEL` fields 7-12 | ❌ **`nan` → not published (B1)** |
+| `odom` | Gazebo DiffDrive | Arduino `ENC` integration | ✅ |
+| `sharp_ir/{front,crater}_{left,right}` | ray sensor | Arduino `TEL` fields 3-6 | ❌ `nan` |
+| `tof/{front_left,front_right,left,right,rear}` | ray sensor | Arduino `TOF,` packet | ❌ **firmware never emits `TOF,`** |
+| `power/telemetry` | not bridged | Arduino `TEL` 14-15 | ❌ `nan` |
+| `safety/estop` | not bridged (sim has none) | Arduino `ENC`/`TEL` flag | ✅ |
+| `cmd_vel` | DiffDrive | Arduino `CMD` packet | ✅ |
+| `conveyor/pos_cmd`, `actuator/*` | Gazebo joint controller | Arduino bridge | ❌ hardware unconfigured |
+| `stereo/*`, `odometry/filtered`, `stereo/costmap` | ROS nodes | same ROS nodes | ⚠️ needs B2 |
+
+Note: the planner only needs `odom + imu + (stereo OR tof)`, so ToF is optional for
+basic motion — but B1 (IMU) is mandatory, and the mapper's tilt rejection degrades
+without it (`obstacle_gap_mapper.py:144,250`).
+
+---
+
+## Phase 0 — Build and desk smoke test (wheels raised, no drive)
+
+```bash
+source /opt/ros/humble/setup.bash
+cd ~/autonomous_rover_ws
+colcon build --packages-select rover_sim --symlink-install
+source install/setup.bash
+```
+
+Check the package is actually installed (the sim path in `start_autonomous_sim.py`
+bypasses `colcon`, so this is the first time you verify the installed layout):
+
+```bash
+ros2 pkg prefix rover_sim
+ros2 pkg executables rover_sim
+```
+
+Acceptance: 24 executables listed (matches `CMakeLists.txt`); `ros2 run rover_sim state_estimator.py --ros-args -p use_sim_time:=false` starts without import errors.
+
+---
+
+## Phase 1 — Encoders and firmware constants (must precede any motion)
+
+Firmware holds all motors at 0 while `ENCODER_CPR_* == 0`
+(`arduino_mega_skid_steer.ino:274,299`). This is the intended safety gate.
+
+1. Flash with `HINGE_SERVO_PIN -1` (current default) and raise all four wheels.
+2. Run the harness, in order:
+
+```bash
+ros2 run rover_sim encoder_hardware_tests.py encoder_count
+ros2 run rover_sim encoder_hardware_tests.py motor_dir --pwm 70 --dur 1.2
+ros2 run rover_sim encoder_hardware_tests.py individual_wheel --pwm 70 --dur 1.2
+```
+
+3. Fill the measured values:
+
+| Constant | File | Must come from |
+|---|---|---|
+| `ENCODER_CPR_FL/FR/RL/RR` | firmware `:66-69` | `encoder_count` (turn wheel exactly 1 rev) |
+| `MOTOR_DIR_*` | firmware | `motor_dir` |
+| `ENC_DIR_*` | firmware `:72-75` | `individual_wheel` |
+| `max_speed`, `track_width` | `config/encoder_nav_params.yaml` | `straight_line` / `turn_90` |
+
+4. Then, on the ground, in open space:
+
+```bash
+ros2 run rover_sim encoder_hardware_tests.py straight_line --distance 0.5
+ros2 run rover_sim encoder_hardware_tests.py turn_90 --track-width <measured>
+```
+
+Acceptance: 0.5 m straight line returns within ~5 cm without drifting off heading;
+`turn_90` reports a converged `turn_slip_factor`. Record both in
+`config/encoder_nav_params.yaml`.
+
+> ⚠️ `launch/real_rover.launch.py` does **not** load `encoder_nav_params.yaml`
+> (only `encoder_waypoint_nav.launch.py` does), so the planner/FSM use their
+> defaults. Add the param file in Phase 5 or pass values as launch args.
+
+---
+
+## Phase 2 — IMU (B1, the hard blocker)
+
+Firmware currently emits only `TEL` and `ENC`. The bridge expects a separate packet:
+
+```
+IMU,<ax>,<ay>,<az>,<gx>,<gy>,<gz>\n
+```
+
+(`arduino_hardware_bridge.py:229-231,295-315`; rad/s for gyro, m/s² for accel.)
+
+Work:
+
+1. Read the MPU-6050 over I2C in the main loop at 200-400 Hz, publish at 25-50 Hz.
+2. **Bench-calibrate gyro bias** at rest and subtract it; publish raw accel and
+   bias-corrected gyro (the bridge sets `orientation_covariance[0] = -1` and expects
+   the EKF to fuse it).
+3. Until the IMU exists, you can smoke-test the rest of the graph by replaying a
+   rosbag of `/imu`, but do **not** enable autonomous motion with a fake IMU.
+
+Acceptance:
+
+```bash
+ros2 topic hz /imu                      # ≥ 20 Hz
+ros2 topic echo /imu --once             # finite values, sane z≈9.8 at rest
+ros2 topic echo /localization/health    # imu_age_s < 0.4
+ros2 topic echo /cmd_vel --once         # non-zero only when a goal is active
+```
+
+Stop criterion: unplug/disable the IMU → within 0.4 s `cmd_vel` must go to zero.
+
+---
+
+## Phase 3 — Stereo calibration and sync (B2, B3)
+
+1. Mount cameras on the rover at the **measured** baseline; update `baseline_m`
+   and `cam_mount_*` in `config/ov9281_stereo_calib.yaml`.
+2. Capture and solve:
+
+```bash
+ros2 run rover_sim stereo_calibration_tool.py \
+    --left-dev /dev/video0 --right-dev /dev/video2 \
+    --cols 9 --rows 6 --square-m <measured> --pairs 20
+```
+
+3. Set `is_calibrated: true` and copy the generated YAML over
+   `config/ov9281_stereo_calib.yaml`. Keep the original template.
+4. **Sync:** the driver requires `hardware_sync_verified:=true`. Only pass it after
+   you have a measured genlock/exposure-strobe sync (or accept a stationary
+   bench test with `allow_unsynchronized_test:=true`). Pairing tolerance in the
+   depth node is 8 ms.
+
+Acceptance:
+
+```bash
+ros2 topic hz /stereo/depth_image             # ~8-10 Hz
+ros2 topic echo /stereo/status --once         # calibrated, rectified
+ros2 topic hz /stereo/costmap                 # ~10 Hz
+ros2 topic echo /stereo/ground_plane --once   # plane ~0 at rest
+```
+
+Depth check against a known target: place a flat board at 1.00 m, confirm the
+reported ground/plane distance is within ±2 cm at the image centre.
+
+---
+
+## Phase 4 — ToF / IR / power (not blocking, but tracked)
+
+- Emit `TOF,<fl>,<fr>,<l>,<r>,<rear>\n` (metres; bridge expects 5 values,
+  `arduino_hardware_bridge.py:319-330`) to enable the 5× ToF fusion path and the
+  Camera+ToF consensus in the mapper.
+- Fill `TEL` fields 3-6 with real Sharp IR distances (metres) and 14-15 with
+  measured bus voltage/current; the bridge publishes them only when finite.
+- Keep `TEL` fields `nan` until the sensors are actually wired — that is the safe
+  default and the bridge honours it.
+
+Acceptance: `ros2 topic hz /tof/front_left` > 5 Hz; E-stop and power telemetry
+logged in `logs/` during a 60 s idle run.
+
+---
+
+## Phase 5 — Actuators (conveyor, hopper, hinge)
+
+Firmware defaults disable these on purpose. Configure only from measured hardware:
+
+| Feature | Firmware define | Notes |
+|---|---|---|
+| Hinge servo | `HINGE_SERVO_PIN`, `HINGE_RAISED_US`, `HINGE_LOWERED_US` (`:54-56`) | Measure travel; `-1` disables |
+| Conveyor | motor/PWM pin block | must not fight the drive PWM timers |
+| Hopper | solenoid/actuator pin | verify fail-safe default = closed |
+
+Then re-run a **bench** dig/dump with the rover on blocks and confirm the FSM's
+`ERR,EXCAVATION_IO_UNCONFIGURED` disappears only when the hardware truly responds.
+
+Also add `config/encoder_nav_params.yaml` to `real_rover.launch.py` so planning
+speeds/slip match the calibrated chassis.
+
+---
+
+## Phase 6 — First ground autonomy (guarded)
+
+Start conservative; do not inherit the sim's 0.62 m/s:
+
+```bash
+ros2 launch rover_sim real_rover.launch.py \
+    max_speed:=0.15 \
+    enable_route_memory:=false \
+    scan_for_aruco_lock:=true \
+    deadline_sec:=900
+```
+
+Run order:
+
+1. Teleop only (`rover_hud_teleop.py`) for a full battery — verify deadman 500 ms,
+   E-stop, and that unplugging serial stops the wheels.
+2. Autonomous, empty arena, 1 cycle, `max_cycles:=1`.
+3. Then 2 cycles with route memory still off.
+4. Only then enable route memory.
+
+Watch during the run:
+
+```bash
+ros2 topic echo /mission/state
+ros2 topic echo /localization/health
+ros2 topic echo /rover/torque_state
+```
+
+Acceptance: no collision; `cmd_vel` zero within deadman after teleop/E-stop; return
+to start within the FSM tolerance; no NaN in `/odometry/filtered`.
+
+---
+
+## Phase 7 — Re-validate sim assumptions on sand
+
+The sim uses rigid ground, cylindrical wheels, and no soil forces
+(`README.md`, "Terrain/vehicle physics"). Before trusting tuned margins:
+
+| Parameter | Sim value | Action on real sand |
+|---|---|---|
+| Rock inflation | 0.48 m | verify no contact with wheels; widen if scuffing |
+| Crater inflation | 0.56 m | verify ToF/IR sees real crater edges |
+| Loaded cruise | 0.56 m/s | start lower; measure slip via `/localization/slip_ratio` |
+| Friction scale | 0.65 stress | use measured wheel-sand slip, not the sim factor |
+| Dig duration | 60 s | measure actual conveyor throughput; sim yield is `estimated_*` only |
+
+Record results in `logs/` and update `ALGORITHMS.md` limits — the README's claim
+that "no actual speed improvement has been measured in Gazebo" still applies.
+
+---
+
+## Launch-file diff (sim vs real)
+
+| Argument | `sim.launch.py` | `real_rover.launch.py` | Note |
+|---|---|---|---|
+| `use_sim_time` | true | false | correct |
+| `autonomy` | yes (gates all nodes) | n/a | real always runs autonomy |
+| `simulate_camera_failure` | yes | no | test-only, fine |
+| `use_ground_truth` | yes (default false) | no | real node default false, fine |
+| `left/right_cam_dev` | n/a | `/dev/video0`,`/dev/video2` | confirm with `v4l2-ctl --list-devices` |
+| `serial_port` | n/a | `/dev/ttyACM0` | add udev rule for stable naming |
+| `hardware_sync_verified` | n/a | false (declared, blocking) | B3 |
+| `use_wls_filter` | not passed | passed to depth node | i3 may not sustain WLS |
+| `berm_rel_x/y`, `deadline_sec`, `dig_duration_sec`, `max_cycles` | bridged | same defaults | tune per arena |
+| `scan_for_aruco_lock` | false | true | real needs ArUco lock |
+| `enable_route_memory` | true | true | turn off for first run |
+| `initial_world_*` | not set | 1.00, 3.25, 0.0 | set from the real start pose |
+| `encoder_nav_params.yaml` | not loaded | **not loaded** | add in Phase 5 |
+| RViz | yes | no | headless, fine |
+
+---
+
+## Definition of "real-ready"
+
+All of the following true at once:
+
+- [ ] `ENCODER_CPR_*` non-zero and `straight_line` / `turn_90` calibrated
+- [ ] `/imu` ≥ 20 Hz, finite, gyro-bias corrected (B1)
+- [ ] `is_calibrated: true` with measured baseline/intrinsics (B2)
+- [ ] sync verified, or bench-only with the override (B3)
+- [ ] unplug IMU/camera/serial → `cmd_vel` → 0 within the documented timeout
+- [ ] one full teleop battery with working E-stop and deadman
+- [ ] one autonomous cycle, no collision, return-to-start within tolerance
+- [ ] dig/dump either configured and measured, or explicitly reported unsupported
+- [ ] sim-vs-real speed/slip logged and margins re-tuned
