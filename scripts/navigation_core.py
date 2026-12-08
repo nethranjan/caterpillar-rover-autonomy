@@ -59,11 +59,15 @@ def _fast_line_cost(w_arr, blocked, h, w, a, b):
     return math.hypot(b[0] - a[0], b[1] - a[1]) * total_w / count
 
 
-def plan_route(grid, res, start, goal):
+def plan_route(grid, res, start, goal, unknown_weight=40.0):
     """Weighted-cost A* followed by cost-preserving, corner-safe string pulling.
 
     No partial route is reported as reaching the goal; no obstacle escape teleport.
     Costs penalize slow, tight corridors so a wider alternative can be preferable.
+    Unexplored cells (``-1``) are still routable, but carry a high ``unknown_weight``
+    so the search only enters them when no observed corridor exists. Previously the
+    weight was 3.5, which made unknown space *cheaper* than known free terrain and
+    pulled routes straight through unobserved crater interiors.
     """
     grid_arr = np.asarray(grid)
     h, w = grid_arr.shape
@@ -73,7 +77,8 @@ def plan_route(grid, res, start, goal):
         if not (0 <= x < w and 0 <= y < h) or grid_arr[y, x] >= 95:
             return []
     blocked = (grid_arr >= 95).tolist()
-    w_arr = np.where(grid_arr < 0, 3.5, 1.0 + 3.0 * (np.clip(grid_arr, 0, 94).astype(np.float64) / 94.0) ** 2).tolist()
+    unknown_weight = max(1.0, float(unknown_weight))
+    w_arr = np.where(grid_arr < 0, unknown_weight, 1.0 + 3.0 * (np.clip(grid_arr, 0, 94).astype(np.float64) / 94.0) ** 2).tolist()
     gx, gy = g
     sqrt2 = math.sqrt(2.0)
     cardinals = ((1, 0), (-1, 0), (0, 1), (0, -1))

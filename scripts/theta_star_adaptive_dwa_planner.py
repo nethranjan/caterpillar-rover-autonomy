@@ -57,6 +57,13 @@ class ThetaStarAdaptiveDwaNode(Node):
         self.declare_parameter("max_angular_speed", 1.55)
         self.declare_parameter("max_lin_accel", 1.60)
         self.declare_parameter("max_ang_accel", 3.60)
+        # Speed ceiling while any footprint sample lies on unseen ground.
+        self.declare_parameter("unknown_crawl_speed", 0.20)
+        # Cost assigned to unobserved cells in the local DWA. It stays below the
+        # lethal threshold (95) so the rover can creep forward into a small unseen
+        # band (e.g. ground hidden by the camera nose) instead of spinning in place,
+        # while observed free ground is always cheaper.
+        self.declare_parameter("unknown_traversal_cost", 60)
         pkg_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         self.declare_parameter("enable_route_memory", True)
         self.declare_parameter("route_memory_dir", os.path.join(pkg_root, "route_memory"))
@@ -68,6 +75,8 @@ class ThetaStarAdaptiveDwaNode(Node):
         self.max_hw_omega = float(self.get_parameter("max_angular_speed").value)
         self.max_lin_accel = float(self.get_parameter("max_lin_accel").value)
         self.max_ang_accel = float(self.get_parameter("max_ang_accel").value)
+        self.unknown_crawl_speed = max(0.05, float(self.get_parameter("unknown_crawl_speed").value))
+        self.unknown_traversal_cost = max(0, min(94, int(self.get_parameter("unknown_traversal_cost").value)))
         self.enable_route_memory = bool(self.get_parameter("enable_route_memory").value)
         self.route_memory_dir = str(self.get_parameter("route_memory_dir").value)
         self.map_id = str(self.get_parameter("map_id").value)
@@ -216,7 +225,11 @@ class ThetaStarAdaptiveDwaNode(Node):
             grid = np.array(msg.data, dtype=np.int8).reshape(msg.info.height, msg.info.width)
         self.grid_np = grid
         grid_i32 = grid.astype(np.int32)
-        grid_i32[grid_i32 < 0] = 100
+        # Negative values are unobserved ground. Publish them at the traversal cost
+        # (below lethal) so the DWA can creep through a short unseen band; the
+        # speed clamp in _motion_safe still keeps it at unknown_crawl_speed.
+        unknown_cost = int(getattr(self, "unknown_traversal_cost", 100))
+        grid_i32[grid_i32 < 0] = unknown_cost
         self._grid_i32 = grid_i32
         self.last_costmap_s = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
 
@@ -515,7 +528,8 @@ class ThetaStarAdaptiveDwaNode(Node):
                 costs = np.where(oob, 100, costs)
             return costs
         costs = self.grid_np[iy, ix].astype(np.int32)
-        return np.where(oob | (costs < 0), 100, costs)
+        costs = np.where(costs < 0, int(getattr(self, "unknown_traversal_cost", 100)), costs)
+        return np.where(oob, 100, costs)
 
     def _point_cost(self, x: float, y: float) -> int:
         if self.grid_np is None or self.costmap is None:
@@ -555,7 +569,7 @@ class ThetaStarAdaptiveDwaNode(Node):
         x, y, yaw = self.rover_world
         cy0, sy0 = math.cos(yaw), math.sin(yaw)
         start_max = max(self._point_cost(x + off * cy0, y + off * sy0) for off in (-.16, 0.0, .15))
-        escaping_fringe = start_max >= 95
+        escaping_fringe = start_max >= 80
         if escaping_fringe:
             if v > 0.02 and min(getattr(self, "tof_min_fl", 4.0), getattr(self, "tof_min_fr", 4.0), self.sharp_min_fl, self.sharp_min_fr) < 0.22:
                 return False
@@ -566,14 +580,35 @@ class ThetaStarAdaptiveDwaNode(Node):
         dt = min(.04, self.costmap.info.resolution / (2 * max(.05, abs(v) + .5 * abs(w))))
         brake_time = max(abs(v) / decel, abs(w) / 2.0)
         elapsed = 0.0
-        unknown_block = abs(v) >= 0.01
+        res = self.costmap.info.resolution
+        grid = self.grid_np
+        gh, gw = grid.shape
+        # Unseen ground is only traversable at a crawl with a clear front arc, and
+        # never while a depression is already being observed.
+        crawl = float(getattr(self, "unknown_crawl_speed", 0.20))
+        crater_near = max(
+            float(getattr(self, "crater_max_cl", 0.22)),
+            float(getattr(self, "crater_max_cr", 0.22)),
+        ) > 0.30
+        front_clear = min(
+            float(getattr(self, "tof_min_fl", 4.0)),
+            float(getattr(self, "tof_min_fr", 4.0)),
+            float(getattr(self, "sharp_min_fl", 0.8)),
+            float(getattr(self, "sharp_min_fr", 0.8)),
+        )
         while elapsed <= duration + brake_time:
             scale = 1.0 if elapsed <= duration else max(0.0, 1 - (elapsed - duration) / max(.001, brake_time))
             in_escape_win = escaping_fringe and (elapsed < 0.45 or abs(v) < 0.02)
             for off in (-.16, 0.0, .15):
-                c = self._point_cost(x + off * math.cos(yaw), y + off * math.sin(yaw))
-                if unknown_block and c < 0:
-                    return False
+                px = x + off * math.cos(yaw)
+                py = y + off * math.sin(yaw)
+                c = self._point_cost(px, py)
+                ix, iy = int(math.floor(px / res)), int(math.floor(py / res))
+                raw = int(grid[iy, ix]) if (0 <= ix < gw and 0 <= iy < gh) else 100
+                if raw < 0:
+                    if crater_near or front_clear < 0.40 or abs(v) > crawl:
+                        return False
+                    continue
                 if not in_escape_win and c >= 95:
                     return False
             yaw += w * scale * dt
@@ -589,8 +624,14 @@ class ThetaStarAdaptiveDwaNode(Node):
         v = prev_v + max(-dv_max, min(dv_max, target_v - prev_v))
         w = prev_w + max(-dw_max, min(dw_max, target_w - prev_w))
         if not self._motion_safe(v, w):
-            # Try scaled step-down before slamming all velocity to zero
-            if abs(v) > 0.08 and self._motion_safe(0.5 * v, w):
+            # Unknown ground only caps speed, it does not forbid progress. Try the
+            # crawl clamp first (this is the common case at the camera nose), then a
+            # half step, and only then stop.
+            crawl = float(getattr(self, "unknown_crawl_speed", 0.20))
+            v_crawl = math.copysign(min(abs(v), crawl), v) if abs(v) > 0.02 else 0.0
+            if abs(v) > 0.02 and abs(v_crawl) < abs(v) and self._motion_safe(v_crawl, w):
+                v = v_crawl
+            elif abs(v) > 0.08 and self._motion_safe(0.5 * v, w):
                 v = 0.5 * v
             else:
                 self._last_cmd = (0.0, 0.0)
@@ -655,7 +696,7 @@ class ThetaStarAdaptiveDwaNode(Node):
         #    for 65..105 deg let DWA carve a fast forward turning arc so the rover maintains momentum.
         if abs(heading_err) > math.radians(105.0):
             prev_pdir = getattr(self, "_pivot_dir", 0)
-            if abs(heading_err) > math.radians(135.0) and prev_pdir != 0:
+            if prev_pdir != 0:
                 p_sign = float(prev_pdir)
             else:
                 p_sign = 1.0 if heading_err >= 0.0 else -1.0

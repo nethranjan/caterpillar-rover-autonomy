@@ -54,6 +54,21 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(len(path),2)
         self.assertLess(abs(math.dist(*path)-math.dist((7.8,4.),(1.,.75))),.08)
 
+    def test_route_prefers_observed_detour_over_unknown_shortcut(self):
+        # Observed free arena with an unobserved band across the direct line.
+        # Old behaviour made unknown (weight 3.5) cheaper than known free space,
+        # so A* cut straight through it; routes must now go around.
+        grid = np.zeros((40, 120), dtype=np.int8)
+        grid[12:28, 40:60] = -1
+        path = plan_route(grid, .05, (.5, 1.0), (4.5, 1.0))
+        self.assertTrue(path)
+        for a, b in zip(path, path[1:]):
+            ca = (int(a[0]/.05), int(a[1]/.05))
+            cb = (int(b[0]/.05), int(b[1]/.05))
+            for cx, cy in line_cells(ca, cb):
+                self.assertFalse(12 <= cy < 28 and 40 <= cx < 60,
+                                 "route crossed the unobserved band")
+
 
 class FilterTests(unittest.TestCase):
     def test_slip_increases_uncertainty(self):
@@ -85,6 +100,7 @@ class FilterTests(unittest.TestCase):
 from types import SimpleNamespace, MethodType
 import cv2
 from builtin_interfaces.msg import Time
+from nav_msgs.msg import OccupancyGrid
 from obstacle_gap_mapper import ObstacleGapMapperNode
 from theta_star_adaptive_dwa_planner import ThetaStarAdaptiveDwaNode
 
@@ -143,6 +159,43 @@ class ProductionSafetyTests(unittest.TestCase):
         self.assertTrue(obj._motion_safe(.6,0.))
         grid[:,34:]=-1  # x=1.70, beyond commanded hold but inside stopping sweep
         self.assertFalse(obj._motion_safe(.6,0.))
+
+    def test_unknown_ground_only_crawlable_without_crater_hazard(self):
+        grid=np.zeros((60,100),np.int8)
+        grid[:,22:]=-1  # unseen ground starts at x=1.10, under the front overhang
+        fast=controller(grid)
+        self.assertFalse(fast._motion_safe(.30,0.))
+        crawl=controller(grid)
+        self.assertTrue(crawl._motion_safe(.12,0.))
+        crater=controller(grid)
+        crater.crater_max_cl=.90  # depression already measured ahead
+        self.assertFalse(crater._motion_safe(.12,0.))
+
+    def test_unknown_is_traversable_cost_not_lethal_in_dwa(self):
+        obj = SimpleNamespace(unknown_traversal_cost=60)
+        msg = OccupancyGrid()
+        msg.info.resolution = .05
+        msg.info.height, msg.info.width = 1, 3
+        msg.info.origin.position.x = 0.0
+        msg.info.origin.position.y = 0.0
+        msg.data = [-1, 0, 100]
+        ThetaStarAdaptiveDwaNode._on_costmap(obj, msg)
+        self.assertEqual(int(obj._grid_i32[0, 0]), 60)   # unseen -> crawlable
+        self.assertEqual(int(obj._grid_i32[0, 1]), 0)    # observed free
+        self.assertEqual(int(obj._grid_i32[0, 2]), 100)  # lethal stays lethal
+        obj._sample_grid_batch = MethodType(ThetaStarAdaptiveDwaNode._sample_grid_batch, obj)
+        sampled = obj._sample_grid_batch(np.array([.01]), np.array([.01]))
+        self.assertEqual(int(sampled[0]), 60)
+
+    def test_ramp_clamps_to_crawl_instead_of_stopping(self):
+        grid=np.zeros((60,100),np.int8)
+        grid[:,28:]=-1  # unseen band begins ahead of the rover at x=1.40
+        obj=controller(grid)
+        obj.unknown_crawl_speed=.20
+        obj._last_cmd=(.60,0.)
+        v,w=obj._ramp_cmd(.60,0.)
+        self.assertGreater(v,0.0)
+        self.assertLessEqual(v, .20 + 1e-6)
 
     def test_recovery_rechecked_against_new_obstacle(self):
         grid=np.zeros((60,100),np.int8)
@@ -464,14 +517,16 @@ class ProductionSafetyTests(unittest.TestCase):
         obj._cluster_obstacles = MethodType(ObstacleGapMapperNode._cluster_obstacles, obj)
         obj._build_inflated_costmap = MethodType(ObstacleGapMapperNode._build_inflated_costmap, obj)
 
-        # Crater in Obstacle Zone at world (3.92, 2.42) and adjacent (3.97, 2.42)
+        # A real 0.5 m crater: a 3x3 patch of clearly depressed cells at world
+        # (3.92, 2.42) must be seen on several frames before it latches.
         # Plus a negative outlier in Berm Construction Zone (wx=1.00, wy=0.75 -> base_x=-1.00, base_y=-1.65)
-        pts = np.array([
-            [1.92, 0.02, -0.10, 1.0, -0.10, 0.0],
-            [1.97, 0.02, -0.10, 1.0, -0.10, 0.0],
-            [-1.00, -1.65, -0.12, 1.0, -0.12, 0.0],
-        ], dtype=np.float32)
-        cloud = PointCloud2(width=3, height=1, point_step=24, row_step=72, is_dense=True, data=pts.tobytes())
+        pts = []
+        for dx in (-0.05, 0.0, 0.05):
+            for dy in (-0.05, 0.0, 0.05):
+                pts.append([1.92 + dx, 0.02 + dy, -0.10, 1.0, -0.10, 0.0])
+        pts.append([-1.00, -1.65, -0.12, 1.0, -0.12, 0.0])
+        pts = np.array(pts, dtype=np.float32)
+        cloud = PointCloud2(width=len(pts), height=1, point_step=24, row_step=24 * len(pts), is_dense=True, data=pts.tobytes())
         cloud.header.stamp = Time(sec=5)
         for _ in range(3):
             ObstacleGapMapperNode._on_cloud(obj, cloud)
@@ -492,6 +547,80 @@ class ProductionSafetyTests(unittest.TestCase):
         cm_np = np.frombuffer(cm.data, dtype=np.int8).reshape(100, 180)
         self.assertEqual(int(cm_np[int(2.42 / 0.05), int(3.92 / 0.05)]), 100)
         self.assertLess(int(cm_np[int(0.75 / 0.05), int(1.00 / 0.05)]), 95)
+
+    def test_crater_halo_blocks_unseen_ground_and_prices_approach(self):
+        shape = (100, 180)
+        obj = SimpleNamespace(
+            RES_M=.05, ny=100, nx=180, enforce_bounds=True, _wall_cells=3,
+            _k_hard=cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (21, 21)),
+            _k_crater=cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25)),
+            _k_danger=cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (45, 45)),
+            ema_z=np.zeros(shape, np.float32), log_odds=np.zeros(shape, np.float32),
+            plane_slope=np.zeros(shape, np.float32), hit_count=np.zeros(shape, np.int32),
+            observed=np.ones(shape, bool), crater_latched=np.zeros(shape, bool),
+            last_cloud_stamp=Time(sec=9),
+            terrain_pub=SimpleNamespace(get_subscription_count=lambda: 0, publish=lambda m: None),
+        )
+        cy, cx = int(2.40 / .05), int(3.90 / .05)
+        obj.crater_latched[cy, cx] = True
+        # Unseen patch just inside the 1.10 m halo and another beyond it.
+        obj.observed[cy - 2:cy + 3, cx + 19:cx + 24] = False
+        obj.observed[cy - 2:cy + 3, cx + 30:cx + 35] = False
+        msg = ObstacleGapMapperNode._build_inflated_costmap(obj, [], np.zeros(shape, np.uint8))
+        g = np.frombuffer(msg.data, dtype=np.int8).reshape(shape)
+        self.assertEqual(int(g[cy, cx]), 100)
+        self.assertEqual(int(g[cy, cx + 21]), 100)   # unseen inside halo -> lethal
+        self.assertGreaterEqual(int(g[cy, cx + 16]), 50)  # halo priced, not free
+        self.assertEqual(int(g[cy, cx + 32]), -1)    # unseen outside halo stays explorable
+
+    def test_inflated_halo_never_buries_rover_footprint(self):
+        # Stereo can refine a boulder's position until its inflated halo covers
+        # the cell the rover is standing on. That used to bury the rover: every
+        # DWA trajectory and pivot was invalid and it oscillated forever. The
+        # rover's own footprint must always stay non-lethal while the halo keeps
+        # its lethal ring around the actual rock.
+        shape = (100, 180)
+        gy, gx = np.mgrid[0:100, 0:180]
+        obj = SimpleNamespace(
+            RES_M=.05, ny=100, nx=180, enforce_bounds=True, _wall_cells=3,
+            _k_hard=cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (29, 29)),
+            _k_crater=cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)),
+            _k_danger=cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)),
+            ema_z=np.zeros(shape, np.float32), log_odds=np.zeros(shape, np.float32),
+            plane_slope=np.zeros(shape, np.float32), hit_count=np.zeros(shape, np.int32),
+            observed=np.ones(shape, bool), crater_latched=np.zeros(shape, bool),
+            last_cloud_stamp=Time(sec=9), rover_world=(3.75, 1.94, 0.0),
+            _grid_x=(np.arange(180, dtype=np.float32) + 0.5) * .05,
+            _grid_y=(np.arange(100, dtype=np.float32) + 0.5) * .05,
+            terrain_pub=SimpleNamespace(get_subscription_count=lambda: 0, publish=lambda m: None),
+        )
+        obj._rover_footprint_mask = MethodType(ObstacleGapMapperNode._rover_footprint_mask, obj)
+        obs_bin = np.zeros(shape, np.uint8)
+        obs_bin[int(1.36 / .05), int(3.68 / .05)] = 1   # boulder 0.58 m away
+        msg = ObstacleGapMapperNode._build_inflated_costmap(obj, [], obs_bin)
+        g = np.frombuffer(msg.data, dtype=np.int8).reshape(shape)
+        self.assertLess(int(g[int(1.94 / .05), int(3.75 / .05)]), 95)
+        # The rock and its lethal safety bubble outside the body stay lethal.
+        self.assertEqual(int(g[int(1.36 / .05), int(3.68 / .05)]), 100)
+        self.assertEqual(int(g[int(1.36 / .05), int(3.68 / .05) + 6]), 100)
+        # Rows beyond the 0.44 m body extent are not cleared.
+        self.assertEqual(int(g[int(1.00 / .05), int(3.75 / .05)]), 100)
+
+    def test_moving_rover_still_latches_crater_across_adjacent_cells(self):
+        from sensor_msgs.msg import LaserScan
+        shape = (100, 180)
+        obj = SimpleNamespace(
+            rover_world=(1.0, 2.0, 0.0), rover_pitch=0.0,
+            exclude_competition_crater_zones=False, RES_M=.05, nx=180, ny=100,
+            crater_hits=np.zeros(shape, np.int32), crater_latched=np.zeros(shape, bool),
+            _inject_world_hit=lambda *a: None,
+        )
+        scan = LaserScan(ranges=[.45])
+        ObstacleGapMapperNode._on_sharp_crater(obj, scan, .135)
+        self.assertFalse(obj.crater_latched.any())     # one frame is not enough
+        obj.rover_world = (1.06, 2.0, 0.0)             # ground hit shifts ~1 cell
+        ObstacleGapMapperNode._on_sharp_crater(obj, scan, .135)
+        self.assertTrue(obj.crater_latched[42, 31])
 
 
 class ScenarioTests(unittest.TestCase):
