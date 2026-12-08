@@ -22,6 +22,7 @@ install(
     scripts/route_validator.py
     scripts/route_replay_controller.py
     scripts/mission_state_machine.py
+    scripts/mission_ai_supervisor.py
     scripts/ov9281_stereo_driver.py
     scripts/arduino_hardware_bridge.py
     scripts/encoder_odometry_node.py

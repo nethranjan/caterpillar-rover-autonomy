@@ -35,15 +35,33 @@ absolute asset paths and do not modify the source arena.
   Global A* searches both sides of obstacles and penalizes tight/slow corridors.
   Cost-preserving string pulling removes redundant bends without restoring unsafe
   shortcuts. The old planner filename remains for launch compatibility.
-- Default rock inflation is 0.48 m from occupied cells; crater inflation is 0.56 m.
+- Default rock inflation is 0.35 m from occupied cells; crater inflation is 0.46 m.
   These include the rover half-width and a larger margin. Three offset samples
-  check the front/rear overhang against the inflated map.
+  check the front/rear overhang against the inflated map. Latched craters also
+  carry a 0.85 m hazard halo (0.47 m overhang + 0.38 m braking margin): approach
+  is priced, and any still-unobserved cell inside the halo is published lethal so
+  a crater cannot be entered from its unseen far side.
+- Stereo depth noise grows with range, so camera evidence is deliberately
+  conservative: a cell must stand 0.10 m proud of the fitted sand plane to be a
+  rock, and a depression must be 0.055 m deep to count as crater evidence. A
+  crater is only latched after several frames show a spatially extended
+  depression (>= 6 depressed cells in a 5x5 window), so isolated depth pinholes
+  can never weld a 1 m lethal disc into the map. Low rocks are still caught by the
+  ToF ring and the sharp IR pair. Parameters:
+  `camera_obstacle_min_height_m`, `camera_crater_min_depth_m`.
+- The rover's own chassis footprint is never allowed to become lethal. When
+  stereo refines a boulder's position mid-drive its inflated halo can expand over
+  the cell the rover already occupies; clearing only the body footprint (0.44 x
+  0.27 m half-extents, never a forward margin) lets the rover drive back out along
+  ground it has already reached while the real rock keeps its safety bubble.
 - Loaded return cruise requests at most 0.56 m/s, with local clearance, turning,
   stopping-distance and sensor-health checks. Precision alignment slows only near
   the berm. No actual speed improvement has been measured in Gazebo yet.
-- Unknown space is `-1` in the costmap. Global search can propose exploration into
-  unknown space, but the local controller cannot execute into it. Loss of terrain
-  observations causes a stop, not blind movement.
+- Unknown space is `-1` in the costmap. Global A* treats it as high-cost (weight 40)
+  rather than cheap, so routes prefer observed ground and only cross unknown when no
+  observed corridor exists. The local controller may only crawl into unknown space
+  (<= 0.20 m/s) with a clear front arc and no depression currently measured; otherwise
+  it stops rather than moving blind.
 - Recovery motions are rechecked every tick. If there is no safe braking trajectory,
   the rover holds instead of forcing a reverse/turn.
 

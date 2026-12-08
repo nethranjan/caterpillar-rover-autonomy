@@ -27,8 +27,10 @@ try:
 except ImportError:
     RCLError = RuntimeError
 from sensor_msgs.msg import PointCloud2
-from std_msgs.msg import Bool, Float32, Float64, String
+from std_msgs.msg import Bool, Float32, Float64, String, UInt8MultiArray
 from visualization_msgs.msg import Marker, MarkerArray
+
+from mission_ai_supervisor import MissionSupervisor, SupervisorConfig
 
 
 class MissionStateMachineNode(Node):
@@ -55,6 +57,12 @@ class MissionStateMachineNode(Node):
         self.declare_parameter("berm_align_tol_m", 0.12)
         self.declare_parameter("scan_for_aruco_lock", False)
         self.declare_parameter("enable_route_memory", True)
+        # Explainable on-board mission AI (soil coverage, conveyor recovery, power budget).
+        self.declare_parameter("enable_mission_ai", True)
+        self.declare_parameter("ai_battery_wh", 432.0)
+        self.declare_parameter("ai_energy_reserve_frac", 0.30)
+        self.declare_parameter("ai_min_cycle_sand_kg", 2.0)
+        self.declare_parameter("berm_pattern_enabled", True)
 
         self.spawn_x = float(self.get_parameter("spawn_world_x").value)
         self.spawn_y = float(self.get_parameter("spawn_world_y").value)
@@ -70,6 +78,18 @@ class MissionStateMachineNode(Node):
         self.berm_align_tol_m = float(self.get_parameter("berm_align_tol_m").value)
         self.scan_for_aruco_lock = bool(self.get_parameter("scan_for_aruco_lock").value)
         self.enable_route_memory = bool(self.get_parameter("enable_route_memory").value)
+        self.enable_mission_ai = bool(self.get_parameter("enable_mission_ai").value)
+        self.berm_pattern_enabled = bool(self.get_parameter("berm_pattern_enabled").value)
+        self.ai_min_cycle_sand_kg = float(self.get_parameter("ai_min_cycle_sand_kg").value)
+        ai_cfg = SupervisorConfig(
+            deadline_sec=self.deadline_sec,
+            berm_center=(self.berm_x, self.berm_y),
+            hopper_kg=16.0,
+            battery_wh=max(1.0, float(self.get_parameter("ai_battery_wh").value)),
+            energy_reserve_frac=max(0.0, min(0.9, float(self.get_parameter("ai_energy_reserve_frac").value))),
+            min_cycle_sand_kg=max(0.0, self.ai_min_cycle_sand_kg),
+        )
+        self.supervisor = MissionSupervisor(ai_cfg)
 
         self.rover_xy: Tuple[float, float] = (self.spawn_x, self.spawn_y)
         self.rover_yaw: float = 0.0
@@ -80,6 +100,7 @@ class MissionStateMachineNode(Node):
         self.costmap_res = 0.05
         self.costmap_np: Optional[np.ndarray] = None
         self.estop_active = False
+        self.hardware_fault = ""
         self.slip_ratio = 0.0
         self.power_amps = 0.0
         self.last_odom_s: Optional[float] = None
@@ -123,6 +144,20 @@ class MissionStateMachineNode(Node):
         self._progress_t_ns: Optional[int] = None
         self._recovery_offset_y = 0.0
 
+        # Explainable mission AI state
+        self._dig_plan = None
+        self._ai_last_s: Optional[float] = None
+        self._ai_speed_scale = 1.0
+        self._prev_fill_kg = 0.0
+        self._lane_fill_kg = 0.0
+        self._lane_start_x: Optional[float] = None
+        self._berm_deposit_xy: Tuple[float, float] = (self.berm_x, self.berm_y)
+        self.terrain_layers: Optional[np.ndarray] = None
+        self.costmap_origin: Tuple[float, float] = (0.0, 0.0)
+        self._last_soil_update_s = -10.0
+        self._ai_conveyor_state = "IDLE"
+        self._ai_request_dump = False
+
         self.create_subscription(Odometry, "odometry/filtered", self._on_filtered_odom, 10)
         self.create_subscription(Odometry, "odom", self._on_raw_odom, 10)
         self.create_subscription(Bool, "localization/aruco_locked", self._on_aruco_locked, 10)
@@ -132,7 +167,9 @@ class MissionStateMachineNode(Node):
         self.create_subscription(String, "stereo/status", self._on_stereo_status, 5)
         self.create_subscription(String, "localization/health", self._on_loc_health, 5)
         self.create_subscription(OccupancyGrid, "stereo/costmap", self._on_costmap, 5)
+        self.create_subscription(UInt8MultiArray, "stereo/terrain_layers", self._on_terrain_layers, 5)
         self.create_subscription(Bool, "safety/estop", self._on_estop, 10)
+        self.create_subscription(String, "hardware/fault", self._on_hardware_fault, 10)
         self.create_subscription(String, "route_memory/status", self._on_route_status, 10)
 
         self.goal_pub = self.create_publisher(PoseStamped, "nav/goal_pose", 10)
@@ -185,6 +222,10 @@ class MissionStateMachineNode(Node):
             self.power_amps = max(0.0, float(d.get("current_a", 0.0)))
         except Exception:
             pass
+
+    def _on_hardware_fault(self, msg: String) -> None:
+        if msg.data:
+            self.hardware_fault = msg.data
 
     def _on_estop(self, msg: Bool) -> None:
         self.estop_active = bool(msg.data)
@@ -269,11 +310,25 @@ class MissionStateMachineNode(Node):
     def _on_costmap(self, msg: OccupancyGrid) -> None:
         self.costmap_frames += 1
         self.costmap_res = msg.info.resolution
+        self.costmap_origin = (msg.info.origin.position.x, msg.info.origin.position.y)
         try:
             self.costmap_np = np.frombuffer(msg.data, dtype=np.int8).reshape(msg.info.height, msg.info.width)
         except (TypeError, BufferError, ValueError):
             self.costmap_np = np.array(msg.data, dtype=np.int8).reshape(msg.info.height, msg.info.width)
         self.last_costmap_s = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+
+    def _on_terrain_layers(self, msg: UInt8MultiArray) -> None:
+        dims = msg.layout.dim
+        if len(dims) == 3:
+            c, h, w = int(dims[0].size), int(dims[1].size), int(dims[2].size)
+            if c >= 4 and len(msg.data) == c * h * w:
+                self.terrain_layers = np.frombuffer(msg.data, dtype=np.uint8).reshape(c, h, w)
+                now_s = self.get_clock().now().nanoseconds * 1e-9
+                if self.enable_mission_ai and (now_s - self._last_soil_update_s) >= 1.0:
+                    self._last_soil_update_s = now_s
+                    self.supervisor.update_terrain(
+                        self.terrain_layers, self.costmap_res, self.costmap_origin
+                    )
 
     def _safe_goal(self, gx: float, gy: float) -> Tuple[float, float]:
         if self.costmap_np is None:
@@ -319,13 +374,17 @@ class MissionStateMachineNode(Node):
     def _compute_dump_approach(self) -> Tuple[Tuple[float, float], float, Tuple[float, float]]:
         """Score exterior staging candidates outside the Construction Zone by corridor clearance & approach cost."""
         rx, ry = self.rover_xy
-        berm = (self.berm_x, self.berm_y)
+        if self.berm_pattern_enabled:
+            berm = (float(self._berm_deposit_xy[0]), float(self._berm_deposit_xy[1]))
+        else:
+            berm = (self.berm_x, self.berm_y)
+        bx, by = berm
         raw_candidates = [
-            (2.48, min(1.30, max(0.62, self.berm_y)), 0.0),
-            (2.42, min(1.38, max(0.62, self.berm_y + 0.35)), 6.0),
-            (2.42, max(0.60, min(1.30, self.berm_y - 0.30)), 6.0),
+            (2.48, min(1.30, max(0.62, by)), 0.0),
+            (2.42, min(1.38, max(0.62, by + 0.35)), 6.0),
+            (2.42, max(0.60, min(1.30, by - 0.30)), 6.0),
             (2.16, 1.88, 10.0),
-            (max(0.68, min(1.82, self.berm_x)), 1.98, 12.0),
+            (max(0.68, min(1.82, bx)), 1.98, 12.0),
         ]
         best_score = 1e18
         best_stage = None
@@ -344,13 +403,13 @@ class MissionStateMachineNode(Node):
                 best_stage = cand
 
         if best_stage is None:
-            cand_east = self._safe_goal(2.48, min(1.30, max(0.62, self.berm_y)))
-            cand_north = self._safe_goal(max(0.68, min(1.82, self.berm_x)), 1.98)
+            cand_east = self._safe_goal(2.48, min(1.30, max(0.62, by)))
+            cand_north = self._safe_goal(max(0.68, min(1.82, bx)), 1.98)
             best_stage = cand_north if cand_north[1] > 1.58 else cand_east
 
-        dump_yaw = math.atan2(best_stage[1] - self.berm_y, best_stage[0] - self.berm_x)
-        stop_x = max(0.70, min(1.82, self.berm_x + 0.38 * math.cos(dump_yaw)))
-        stop_y = max(0.62, min(1.38, self.berm_y + 0.38 * math.sin(dump_yaw)))
+        dump_yaw = math.atan2(best_stage[1] - by, best_stage[0] - bx)
+        stop_x = max(0.70, min(1.82, bx + 0.38 * math.cos(dump_yaw)))
+        stop_y = max(0.62, min(1.38, by + 0.38 * math.sin(dump_yaw)))
         return best_stage, dump_yaw, (stop_x, stop_y)
 
     def _select_next_dig_wp(self, dig_wps: list, cur_idx: int, rx: float, ry: float, rem_dig_s: float) -> int:
@@ -393,7 +452,7 @@ class MissionStateMachineNode(Node):
         self.goal_pub.publish(g)
 
         sp = Float32()
-        sp.data = float(speed)
+        sp.data = float(max(0.0, speed) * self._ai_speed_scale)
         self.speed_pub.publish(sp)
 
         tp = String()
@@ -441,6 +500,11 @@ class MissionStateMachineNode(Node):
             self._dig_bog_until_s = -10.0
             self.trench_len_m = 0.0
             self.hopper_fill_pct = 0.0
+            self._dig_plan = None
+            self._lane_fill_kg = 0.0
+            self._lane_start_x = None
+            self._prev_fill_kg = 0.0
+            self._ai_request_dump = False
         elif new_state == "REVERSE_TO_BERM":
             self._rev_best_dist = 1e9
             self._rev_progress_s = now_ns * 1e-9
@@ -482,6 +546,19 @@ class MissionStateMachineNode(Node):
             "use_saved_route": self.route_status.get("use_saved_route", False),
             "global_plan_calls": self.route_status.get("global_plan_calls", 0),
             "global_plan_ms": self.route_status.get("global_plan_ms", 0.0),
+            "ai": {
+                "enabled": self.enable_mission_ai,
+                "conveyor_state": self._ai_conveyor_state,
+                "power_wh_used": round(self.supervisor.power.used_wh, 2),
+                "energy_available_wh": round(self.supervisor.power.available_wh, 1),
+                "speed_scale": round(self._ai_speed_scale, 2),
+                "soil": self.supervisor.soil.summary(),
+                "dig_pattern": self._dig_plan.pattern if self._dig_plan else "PENDING",
+                "dig_lanes": self._dig_plan.lane_count if self._dig_plan else 0,
+                "expected_dig_kg": self._dig_plan.expected_kg if self._dig_plan else 0.0,
+                "berm_deposit_xy": [round(self._berm_deposit_xy[0], 3), round(self._berm_deposit_xy[1], 3)],
+                "explain": self.supervisor.explain(),
+            },
         }
         rs = String()
         rs.data = self.route_memory_state
@@ -508,13 +585,28 @@ class MissionStateMachineNode(Node):
         self.state_pub.publish(st_msg)
         self._publish_telemetry(total_elapsed)
 
-        if self.estop_active:
+        if self.estop_active or getattr(self, "hardware_fault", ""):
             if self.state in ("START_HIGH_TORQUE_LAUNCH", "OUTBOUND_HIGH_SPEED", "LOADED_HIGH_TORQUE_START", "RETURN_HIGH_SPEED"):
                 self._emit_route_segment("abort")
             self._send_command(rx, ry, 0.0, "DUMP_HOLD", 0.0, False)
             return
 
         now_s = now_ns * 1e-9
+        dt_ai = 0.0 if self._ai_last_s is None else max(0.0, min(1.0, now_s - self._ai_last_s))
+        self._ai_last_s = now_s
+        if self.enable_mission_ai:
+            if self.power_amps > 0.5:
+                p_w = 12.0 * self.power_amps
+            else:
+                # Sim/no-telemetry fallback: conservative model of what the pack supplies.
+                p_w = self.supervisor.cfg.cruise_power_w + 15.0 * abs(getattr(self, "last_dig_speed", 0.0))
+                if self.state == "EXCAVATE_HIGH_TORQUE":
+                    p_w += self.supervisor.cfg.dig_power_w
+                if self.hopper_fill_pct > 0.0 and self.state in ("EXCAVATE_HIGH_TORQUE", "DUMP_IN_OVAL_BERM"):
+                    p_w += self.supervisor.cfg.conveyor_power_w
+            self.supervisor.tick_power(dt_ai, p_w)
+            self._ai_speed_scale = self.supervisor.power.speed_scale()
+
         if self.state not in ("SCAN_INIT", "MISSION_COMPLETE"):
             odom_stale = self.last_odom_s is None or (now_s - self.last_odom_s) > 1.5
             costmap_stale = self.last_costmap_s is None or (now_s - self.last_costmap_s) > 2.0
@@ -571,8 +663,21 @@ class MissionStateMachineNode(Node):
             tx_exc, ty_exc = self._safe_goal(max(7.58, min(8.20, c1x)), max(0.75, min(4.25, c1y)))
         else:
             tx_exc, ty_exc = self._safe_goal(7.62, max(0.65, min(4.35, base_entry_y + self._recovery_offset_y)))
-        # Longitudinal parallel straight-line N/S trench lanes (fresh undisturbed sand per pass, zero craters)
-        if self.cycle % 2 == 1:
+        # Longitudinal parallel straight-line N/S trench lanes (fresh undisturbed sand per pass, zero craters).
+        # The AI planner replaces this fixed script with yield-ranked lanes once the
+        # terrain layers have been observed; the hard-coded list stays as a fallback.
+        if self.enable_mission_ai and self.state == "EXCAVATE_HIGH_TORQUE" and self._dig_plan is None:
+            self._dig_plan = self.supervisor.plan_dig(
+                (rx, ry), self.dig_duration_sec, min(self.max_speed, 0.21)
+            )
+            self.get_logger().info(
+                f"[MISSION AI] Dig plan: {self._dig_plan.pattern}, {self._dig_plan.lane_count} lanes, "
+                f"~{self._dig_plan.expected_kg:.1f} kg in {self._dig_plan.estimated_time_s:.0f}s "
+                f"({self._dig_plan.reason}); soil={self.supervisor.soil.summary()}"
+            )
+        if self._dig_plan is not None and self._dig_plan.waypoints:
+            dig_wps_raw = list(self._dig_plan.waypoints)
+        elif self.cycle % 2 == 1:
             dig_wps_raw = [(7.82, 4.18), (8.18, 4.18), (8.18, 0.90), (8.52, 0.90), (8.52, 4.18), (7.82, 0.90)]
         else:
             dig_wps_raw = [(7.98, 4.18), (8.34, 4.18), (8.34, 0.90), (8.62, 0.90), (8.62, 4.18), (7.98, 0.90)]
@@ -643,6 +748,10 @@ class MissionStateMachineNode(Node):
             rem_dig_s = max(0.0, self.dig_duration_sec - state_elapsed)
             leg_stalled = (leg_elapsed >= 4.0 and leg_prog < 0.12)
             if math.hypot(cur_dig_wp[0] - rx, cur_dig_wp[1] - ry) < 0.35 or leg_elapsed >= 19.0 or leg_stalled:
+                if self.enable_mission_ai and self.dig_stage % 2 == 1:
+                    # Finished the far end of a lane: record how productive it was.
+                    self.supervisor.after_lane(cur_dig_wp[0], self._lane_fill_kg)
+                    self._lane_fill_kg = 0.0
                 self.dig_stage = self._select_next_dig_wp(dig_wps, self.dig_stage, rx, ry, rem_dig_s)
                 self.dig_leg_t0_ns = now_ns
                 self._dig_leg_start_xy = (rx, ry)
@@ -688,13 +797,44 @@ class MissionStateMachineNode(Node):
             self.trench_len_m += ds_step
             time_fill = (state_elapsed / max(1.0, self.dig_duration_sec)) * 100.0
             dist_fill = min(100.0, (self.trench_len_m / 6.0) * 100.0)
+            prev_fill_pct = self.hopper_fill_pct
             self.hopper_fill_pct = min(100.0, max(self.hopper_fill_pct, 0.75 * time_fill + 0.25 * dist_fill))
 
-            self._send_command(cur_dig_wp[0], cur_dig_wp[1], dig_speed, "DIG_HIGH_TORQUE", 1.0, False, dig_angle)
+            belt_duty = 1.0
+            if self.enable_mission_ai:
+                fill_kg_now = self.hopper_fill_pct / 100.0 * self.supervisor.cfg.hopper_kg
+                prev_kg = prev_fill_pct / 100.0 * self.supervisor.cfg.hopper_kg
+                fill_delta_kg = max(0.0, fill_kg_now - prev_kg)
+                self._lane_fill_kg += fill_delta_kg
+                directive = self.supervisor.dig_directive(
+                    dt_ai, fill_delta_kg, self.power_amps, self.slip_ratio,
+                    rear_clear=True, belt_on=True,
+                    fill_rate_known=(self.power_amps > 0.5),
+                )
+                self._ai_conveyor_state = directive.state
+                if directive.state != "FEEDING":
+                    dig_speed *= directive.speed_scale
+                    dig_angle *= directive.angle_scale
+                    belt_duty = directive.belt_duty
+                    if directive.state == "PULSE_CLEAR" and (now_s % 0.8) > 0.5:
+                        dig_speed = 0.0
+                    if directive.request_dump:
+                        self._ai_request_dump = True
+                self.last_dig_speed = dig_speed
 
-            if state_elapsed >= self.dig_duration_sec:
+            self._send_command(cur_dig_wp[0], cur_dig_wp[1], dig_speed, "DIG_HIGH_TORQUE", belt_duty, False, dig_angle)
+
+            if self._ai_request_dump:
+                self.get_logger().warn(
+                    f"[MISSION AI] Conveyor jam not cleared ({self.supervisor.conveyor.reason}); "
+                    f"keeping {self.hopper_fill_pct:.0f}% hopper and returning to build the berm."
+                )
+
+            if state_elapsed >= self.dig_duration_sec or self._ai_request_dump:
                 if self.cycle == 1:
                     self._cycle1_return_entry_xy = (rx, ry)
+                if self.enable_mission_ai:
+                    self._berm_deposit_xy = self.supervisor.deposit_point(self.berm_deposits)
                 stage_xy, dump_yaw, stop_xy = self._compute_dump_approach()
                 self._stage_xy = stage_xy
                 self._dump_yaw = dump_yaw
@@ -778,23 +918,37 @@ class MissionStateMachineNode(Node):
                 self._transition("DUMP_IN_OVAL_BERM", now_ns)
 
         elif self.state == "DUMP_IN_OVAL_BERM":
-            # Stationary over oval center, pouring completely with full power for dump_duration_sec (15.0s)
-            dx_stop, dy_stop = self._dump_stop_xy if self.pre_entry_aligned else (self.berm_x, self.berm_y)
+            # Stationary over the selected berm deposit point, pouring completely.
+            dx_stop, dy_stop = (
+                self._dump_stop_xy if self.pre_entry_aligned
+                else (self._berm_deposit_xy if self.berm_pattern_enabled else (self.berm_x, self.berm_y))
+            )
             self._send_command(dx_stop, dy_stop, 0.0, "DUMP_HOLD", 1.0, True, 0.0, goal_yaw=self._dump_yaw)
             if state_elapsed >= self.dump_duration_sec:
                 self.berm_deposits += 1
-                cycle_kg = round(16.0 * max(0.0, self.hopper_fill_pct / 100.0), 1)
+                hopper_kg = self.supervisor.cfg.hopper_kg
+                cycle_kg = round(hopper_kg * max(0.0, self.hopper_fill_pct / 100.0), 1)
                 self.total_sand_kg += cycle_kg
                 self.hopper_fill_pct = 0.0
                 self.get_logger().info(
                     f"[MCJ CALLOUT] Completed Cycle {self.cycle} full-power {self.dump_duration_sec:.1f}s dump "
                     f"(~{cycle_kg:.1f}kg, total={self.total_sand_kg:.1f}kg, trench={self.trench_len_m:.2f}m) "
-                    f"at Target Berm center ({self.berm_x:.2f}, {self.berm_y:.2f}) at t={total_elapsed:.1f}s "
-                    f"(deposits={self.berm_deposits})"
+                    f"at berm deposit ({self._berm_deposit_xy[0]:.2f}, {self._berm_deposit_xy[1]:.2f}) "
+                    f"at t={total_elapsed:.1f}s (deposits={self.berm_deposits})"
                 )
                 more_cycles = (self.max_cycles == 0) or (self.cycle < self.max_cycles)
                 enough_time = (self.deadline_sec - total_elapsed) > (self.dig_duration_sec + 35.0)
-                if more_cycles and (self.max_cycles > 0 or enough_time):
+                ai_ok, ai_why = True, "mission AI disabled"
+                if self.enable_mission_ai:
+                    cd = self.supervisor.cycle_decision(
+                        total_elapsed,
+                        self.dig_duration_sec + self.supervisor.cfg.cycle_overhead_s,
+                    )
+                    ai_ok, ai_why = cd.proceed, cd.reason
+                    self.get_logger().info(
+                        f"[MISSION AI] Cycle {self.cycle} decision: {'GO' if ai_ok else 'STOP'} - {ai_why}"
+                    )
+                if more_cycles and (self.max_cycles > 0 or enough_time) and ai_ok:
                     self.cycle += 1
                     if self.cycle >= 2 and self.enable_route_memory and self._cycle1_return_entry_xy is not None:
                         c1x, c1y = self._cycle1_return_entry_xy
@@ -807,7 +961,7 @@ class MissionStateMachineNode(Node):
                 else:
                     self.get_logger().info(
                         f"[MCJ CALLOUT] Hands-free {self.berm_deposits}-cycle autonomous mission COMPLETE "
-                        f"(total={self.total_sand_kg:.1f}kg, t={total_elapsed:.1f}s)."
+                        f"(total={self.total_sand_kg:.1f}kg, t={total_elapsed:.1f}s; ai={ai_why})."
                     )
                     self._transition("MISSION_COMPLETE", now_ns)
 
