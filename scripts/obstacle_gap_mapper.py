@@ -350,7 +350,7 @@ class ObstacleGapMapperNode(Node):
         hit_wx = rx + math.cos(ryaw) * (0.32 + r_meas * math.cos(eff_pitch)) - math.sin(ryaw) * y_mount
         if getattr(self, "exclude_competition_crater_zones", True) and (hit_wx <= 2.10 or hit_wx >= 7.45):
             return
-        if r_meas > r_flat_expected + 0.075:
+        if r_meas > r_flat_expected + 0.055:
             # Mark the expected ground intersection: the measured bottom lies
             # beyond the near edge and is too late for a wheel-drop warning.
             bx = 0.32 + r_flat_expected * math.cos(eff_pitch)

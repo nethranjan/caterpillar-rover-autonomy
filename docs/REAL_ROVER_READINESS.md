@@ -315,6 +315,18 @@ that "no actual speed improvement has been measured in Gazebo" still applies.
   - **ID 8** `(8.994, 1.50, pi)` & **ID 9** `(8.994, 3.50, pi)`: East Excavation wall facing West (directly ahead on outbound dig legs).
   - **ID 10** `(0.006, 0.75, 0.0)`: West Construction wall inline with oval berm center (`y = 0.75 m`) for final return lock before `PRE_ENTRY_ALIGN`.
 
+## Pre-Upload Real Hardware Calibration & Sync Checklist
+
+1. **Camera sync proof (FSYNC wire + exposure match)**:
+   - Wire both OV9281 FSYNC lines together (or prove USB grab skew first):
+     `python3 scripts/stereo_calibration_tool.py --left-dev /dev/video0 --right-dev /dev/video2 --verify-sync`
+   - Lock manual exposure (`manual_exposure:=true exposure_value:=150.0`) so bright sand glare does not desync L/R intensity.
+2. **ChArUco stereo calibration (`RMS <= 1.0 px`, `epipolar <= 0.75 px`)**:
+   - `python3 scripts/stereo_calibration_tool.py --left-dev /dev/video0 --right-dev /dev/video2 --board charuco --rational --exposure 150`
+3. **Loose-sand mode & current telemetry warning**:
+   - `loose_sand_mode:=true` is enabled by default in `real_rover.launch.py` (`uniquenessRatio=10`, `P2=40*b^2`, `medianBlur` disparity cleanup, `max_lin_accel=0.85`, downward IR threshold `+0.055 m`, and slip-compensated DWA cornering).
+   - **Current sensor gap**: The present Arduino Mega pin map has no current shunt pin wired (`A0..A15` or I2C INA226). Wire a battery/motor current sensor and calibrate `TEL` current scaling before relying on current-based conveyor jam detection.
+
 ---
 
 ## Launch-file diff (sim vs real)

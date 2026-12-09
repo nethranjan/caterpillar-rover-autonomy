@@ -25,6 +25,7 @@ try:
 except ImportError:
     RCLError = RuntimeError
 from sensor_msgs.msg import CameraInfo, Image
+from std_msgs.msg import Float32
 
 
 class Ov9281StereoDriverNode(Node):
@@ -42,6 +43,10 @@ class Ov9281StereoDriverNode(Node):
         self.declare_parameter("hardware_sync_verified", False)
         self.declare_parameter("allow_unsynchronized_test", False)
         self.declare_parameter("allow_tof_fallback", True)
+        self.declare_parameter("manual_exposure", True)
+        self.declare_parameter("exposure_value", 150.0)
+        self.declare_parameter("gain_value", 16.0)
+        self.declare_parameter("max_grab_skew_ms", 25.0)
 
         self.left_dev = str(self.get_parameter("left_device").value)
         self.right_dev = str(self.get_parameter("right_device").value)
@@ -49,7 +54,12 @@ class Ov9281StereoDriverNode(Node):
         self.height = int(self.get_parameter("height").value)
         self.fps = int(self.get_parameter("fps").value)
         self.calib_file = str(self.get_parameter("calibration_file").value)
+        self.hw_sync_verified = bool(self.get_parameter("hardware_sync_verified").value)
         self.allow_tof_fallback = bool(self.get_parameter("allow_tof_fallback").value)
+        self.manual_exposure = bool(self.get_parameter("manual_exposure").value)
+        self.exposure_value = float(self.get_parameter("exposure_value").value)
+        self.gain_value = float(self.get_parameter("gain_value").value)
+        self.max_grab_skew_ms = float(self.get_parameter("max_grab_skew_ms").value)
 
         self.camera_ready = True
         if not self.get_parameter("hardware_sync_verified").value and not self.get_parameter("allow_unsynchronized_test").value:
@@ -83,6 +93,7 @@ class Ov9281StereoDriverNode(Node):
         self.pub_img_r = self.create_publisher(Image, "ov9281_right/image_raw", 5)
         self.pub_info_l = self.create_publisher(CameraInfo, "ov9281_left/camera_info", 5)
         self.pub_info_r = self.create_publisher(CameraInfo, "ov9281_right/camera_info", 5)
+        self.pub_sync_ms = self.create_publisher(Float32, "stereo/driver_sync_ms", 5)
 
         period = 1.0 / max(1, self.fps)
         self.create_timer(period, self._capture_step)
@@ -100,6 +111,11 @@ class Ov9281StereoDriverNode(Node):
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
         cap.set(cv2.CAP_PROP_FPS, self.fps)
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        if self.manual_exposure:
+            # Lock manual exposure/gain on both OV9281s so bright sand glare never splits L/R brightness.
+            cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 1.0)
+            cap.set(cv2.CAP_PROP_EXPOSURE, self.exposure_value)
+            cap.set(cv2.CAP_PROP_GAIN, self.gain_value)
         return cap
 
     def _build_camera_infos(self):
@@ -135,17 +151,30 @@ class Ov9281StereoDriverNode(Node):
     def _capture_step(self) -> None:
         if self.cap_l is None or self.cap_r is None:
             return
-        # Completion timestamps are not exposure timestamps; hardware sync is verified separately.
         if not self.cap_l.grab():
             return
-        stamp_l = self.get_clock().now().to_msg()
+        t_l_ns = self.get_clock().now().nanoseconds
         if not self.cap_r.grab():
             return
-        stamp_r = self.get_clock().now().to_msg()
+        t_r_ns = self.get_clock().now().nanoseconds
+        skew_ms = abs(t_r_ns - t_l_ns) * 1e-6
+        self.pub_sync_ms.publish(Float32(data=float(skew_ms)))
+        if skew_ms > self.max_grab_skew_ms:
+            self.get_logger().warn(f"Dropped desynced stereo grab (USB skew={skew_ms:.1f}ms > {self.max_grab_skew_ms:.1f}ms)")
+            return
         ok_l, frame_l = self.cap_l.retrieve()
         ok_r, frame_r = self.cap_r.retrieve()
         if not (ok_l and ok_r):
             return
+
+        # With FSYNC hardware trigger verified, both sensors exposed simultaneously -> use shared midpoint stamp.
+        if self.hw_sync_verified:
+            mid_ns = (t_l_ns + t_r_ns) // 2
+            stamp_l = rclpy.time.Time(nanoseconds=mid_ns).to_msg()
+            stamp_r = stamp_l
+        else:
+            stamp_l = rclpy.time.Time(nanoseconds=t_l_ns).to_msg()
+            stamp_r = rclpy.time.Time(nanoseconds=t_r_ns).to_msg()
 
         gray_l = cv2.cvtColor(frame_l, cv2.COLOR_BGR2GRAY) if frame_l.ndim == 3 else frame_l
         gray_r = cv2.cvtColor(frame_r, cv2.COLOR_BGR2GRAY) if frame_r.ndim == 3 else frame_r

@@ -125,6 +125,7 @@ class StereoDepthCalibratorNode(Node):
         self.declare_parameter("roi_y_frac", 0.38)
         self.declare_parameter("use_wls_filter", True)
         self.declare_parameter("enable_clahe", True)
+        self.declare_parameter("loose_sand_mode", True)
         self.declare_parameter("max_sync_dt_s", 0.008)
         self.declare_parameter("target_fps", 8.0)
         self.declare_parameter("simulate_calibration_failure", False)
@@ -150,6 +151,7 @@ class StereoDepthCalibratorNode(Node):
         self.roi_y_frac = float(self.get_parameter("roi_y_frac").value)
         self.use_wls = bool(self.get_parameter("use_wls_filter").value) and hasattr(cv2, "ximgproc")
         self.enable_clahe = bool(self.get_parameter("enable_clahe").value)
+        self.loose_sand_mode = bool(self.get_parameter("loose_sand_mode").value)
         self.max_sync_dt = float(self.get_parameter("max_sync_dt_s").value)
         self.min_period_s = 1.0 / max(1.0, float(self.get_parameter("target_fps").value))
         self.sim_cal_failure = bool(self.get_parameter("simulate_calibration_failure").value)
@@ -202,24 +204,28 @@ class StereoDepthCalibratorNode(Node):
         req_disp = (fx_proc_est * self.baseline) / max(0.38, self.min_depth + 0.09)
         self.num_disparities = max(64, min(192, int(math.ceil(req_disp / 16.0)) * 16))
         block_size = 5
+        p2_mult = 40 if self.loose_sand_mode else 32
+        uniq = 10 if self.loose_sand_mode else 15
+        sp_win = 120 if self.loose_sand_mode else 100
+        sp_rng = 2 if self.loose_sand_mode else 1
         self.sgbm_left = cv2.StereoSGBM_create(
             minDisparity=0,
             numDisparities=self.num_disparities,
             blockSize=block_size,
             P1=8 * 1 * block_size * block_size,
-            P2=32 * 1 * block_size * block_size,
+            P2=p2_mult * 1 * block_size * block_size,
             disp12MaxDiff=1,
-            uniquenessRatio=15,
-            speckleWindowSize=100,
-            speckleRange=1,
+            uniquenessRatio=uniq,
+            speckleWindowSize=sp_win,
+            speckleRange=sp_rng,
             preFilterCap=31,
             mode=cv2.STEREO_SGBM_MODE_SGBM_3WAY,
         )
         if self.use_wls:
             self.sgbm_right = cv2.ximgproc.createRightMatcher(self.sgbm_left)
             self.wls_filter = cv2.ximgproc.createDisparityWLSFilter(matcher_left=self.sgbm_left)
-            self.wls_filter.setLambda(6000.0)
-            self.wls_filter.setSigmaColor(1.2)
+            self.wls_filter.setLambda(8000.0 if self.loose_sand_mode else 6000.0)
+            self.wls_filter.setSigmaColor(1.0 if self.loose_sand_mode else 1.2)
         else:
             self.sgbm_right = None
             self.wls_filter = None
@@ -414,12 +420,13 @@ class StereoDepthCalibratorNode(Node):
         left_roi = left_s[y0:h, :]
         right_roi = right_s[y0:h, :]
 
-        # C++ meanStdDev on ROI only (cuts stats & CLAHE compute ~38% on Intel i3)
+        # C++ meanStdDev on ROI; enhance subtle sand ripples before hard contrast gating
         m_l, s_l = cv2.meanStdDev(left_roi)
         m_r, s_r = cv2.meanStdDev(right_roi)
         mean_l, std_l = float(m_l[0, 0]), float(s_l[0, 0])
         mean_r, std_r = max(1.0, float(m_r[0, 0])), float(s_r[0, 0])
-        if mean_l < 10.0 or mean_l > 248.0 or std_l < 4.5 or std_r < 4.5:
+        min_raw_std = 2.2 if self.loose_sand_mode else 4.5
+        if mean_l < 10.0 or mean_l > 248.0 or std_l < min_raw_std or std_r < min_raw_std:
             self._valid_depth_ratio = 0.0
             self._record_degraded_frame("poor_image_contrast_or_exposure")
             return
@@ -429,6 +436,12 @@ class StereoDepthCalibratorNode(Node):
         if self.enable_clahe:
             left_roi = self.clahe.apply(left_roi)
             right_roi = self.clahe.apply(right_roi)
+            if self.loose_sand_mode:
+                _, s_clahe = cv2.meanStdDev(left_roi)
+                if float(s_clahe[0, 0]) < 4.8:
+                    self._valid_depth_ratio = 0.0
+                    self._record_degraded_frame("poor_image_contrast_or_exposure")
+                    return
             if self.rect_pub.get_subscription_count() > 0:
                 left_s[y0:h, :] = left_roi
 
@@ -460,6 +473,8 @@ class StereoDepthCalibratorNode(Node):
             conf_map = self.wls_filter.getConfidenceMap()  # float32 0..255
             disp_f = disp_filt.astype(np.float32) / 16.0
         else:
+            if self.loose_sand_mode:
+                disp_l = cv2.medianBlur(disp_l, 3)
             disp_f = disp_l.astype(np.float32) / 16.0
             conf_map = np.where(disp_f > 1.5, 220.0, 0.0).astype(np.float32)
 

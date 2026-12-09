@@ -57,6 +57,7 @@ class ThetaStarAdaptiveDwaNode(Node):
         self.declare_parameter("max_angular_speed", 1.55)
         self.declare_parameter("max_lin_accel", 1.60)
         self.declare_parameter("max_ang_accel", 3.60)
+        self.declare_parameter("loose_sand_mode", True)
         # Speed ceiling while any footprint sample lies on unseen ground.
         self.declare_parameter("unknown_crawl_speed", 0.20)
         # Cost assigned to unobserved cells in the local DWA. It stays below the
@@ -75,6 +76,7 @@ class ThetaStarAdaptiveDwaNode(Node):
         self.max_hw_omega = float(self.get_parameter("max_angular_speed").value)
         self.max_lin_accel = float(self.get_parameter("max_lin_accel").value)
         self.max_ang_accel = float(self.get_parameter("max_ang_accel").value)
+        self.loose_sand_mode = bool(self.get_parameter("loose_sand_mode").value)
         self.unknown_crawl_speed = max(0.05, float(self.get_parameter("unknown_crawl_speed").value))
         self.unknown_traversal_cost = max(0, min(94, int(self.get_parameter("unknown_traversal_cost").value)))
         self.enable_route_memory = bool(self.get_parameter("enable_route_memory").value)
@@ -785,8 +787,10 @@ class ThetaStarAdaptiveDwaNode(Node):
         # 4. Vectorized 3-Circle Footprint Dynamic-Window DWA Rollout (1.05 s horizon)
         # Footprint circles: (-0.16, 0.0, +0.15) with 0.34 m inflation cover [-0.50, +0.49] m (actual -0.485..+0.462 m)
         prev_v, prev_w = self.actual_vx, self.actual_wz
-        dv_win = max(0.22, self.max_lin_accel * self.dt_ctrl * 1.4)
-        dw_win = max(0.95, self.max_ang_accel * self.dt_ctrl * 2.5)
+        slip = max(0.0, min(0.85, float(getattr(self, "slip_ratio", 0.0))))
+        sand_accel_scale = (1.0 - 0.35 * slip) if getattr(self, "loose_sand_mode", True) else 1.0
+        dv_win = max(0.18, self.max_lin_accel * sand_accel_scale * self.dt_ctrl * 1.4)
+        dw_win = max(0.80, self.max_ang_accel * sand_accel_scale * self.dt_ctrl * 2.5)
         min_v_roll = 0.0
         v_lo = max(min_v_roll, min(v_cap, prev_v - dv_win))
         v_hi = max(v_lo, min(v_cap, prev_v + dv_win))
@@ -827,8 +831,12 @@ class ThetaStarAdaptiveDwaNode(Node):
         escaping_fringe = start_cost >= 80
         hard_thresh = 101 if start_cost >= 95 else 95
 
+        # Loose sand understeers slightly during skid-steer turns and needs wider obstacle buffers
+        w_eff = w_flat * (1.0 - 0.25 * slip) if getattr(self, "loose_sand_mode", True) else w_flat
+        slip_clr_mult = np.float32(1.0 + 0.45 * slip) if getattr(self, "loose_sand_mode", True) else np.float32(1.0)
+
         for step_i in range(14):
-            pyaw += w_flat * dt_sim
+            pyaw += w_eff * dt_sim
             c_y = np.cos(pyaw)
             s_y = np.sin(pyaw)
             px += v_flat * c_y * dt_sim
@@ -841,7 +849,7 @@ class ThetaStarAdaptiveDwaNode(Node):
 
             step_limit = 101 if (escaping_fringe and step_i < 6) else 95
             blocked |= (c_step >= step_limit)
-            clear_pen += c_step * 0.0110 + np.maximum(0.0, c_step - 50.0) * 0.060
+            clear_pen += (c_step * 0.0110 + np.maximum(0.0, c_step - 50.0) * 0.060) * slip_clr_mult
 
         # Terminal braking tail: a trajectory is admissible only if it can stop.
         bv, bw = v_flat.copy(), w_flat.copy()

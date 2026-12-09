@@ -118,6 +118,32 @@ class RealReadinessTests(unittest.TestCase):
             if did_init and rclpy.ok():
                 rclpy.shutdown()
 
+    def test_loose_sand_stereo_and_sync_defaults(self):
+        import rclpy
+        from stereo_depth_calibrator import StereoDepthCalibratorNode
+        from ov9281_stereo_driver import Ov9281StereoDriverNode
+        did_init = False
+        if not rclpy.ok():
+            rclpy.init()
+            did_init = True
+        try:
+            s_node = StereoDepthCalibratorNode()
+            try:
+                self.assertTrue(s_node.loose_sand_mode)
+            finally:
+                s_node.destroy_node()
+
+            drv = Ov9281StereoDriverNode()
+            try:
+                self.assertTrue(drv.manual_exposure)
+                self.assertAlmostEqual(drv.max_grab_skew_ms, 25.0)
+                self.assertFalse(drv.hw_sync_verified)
+            finally:
+                drv.destroy_node()
+        finally:
+            if did_init and rclpy.ok():
+                rclpy.shutdown()
+
 
 if __name__ == '__main__':
     unittest.main()

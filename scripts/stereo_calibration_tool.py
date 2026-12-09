@@ -333,13 +333,62 @@ def load_image_folder(left_glob: str, right_glob: str) -> Tuple[List[np.ndarray]
     return [cv2.imread(p, cv2.IMREAD_GRAYSCALE) for p in l_paths], [cv2.imread(p, cv2.IMREAD_GRAYSCALE) for p in r_paths]
 
 
-def capture_live_pairs(left_dev: str, right_dev: str, width: int, height: int, count: int) -> Tuple[List[np.ndarray], List[np.ndarray]]:
+def verify_live_sync(
+    left_dev: str, right_dev: str, width: int, height: int, samples: int = 40, max_median_ms: float = 8.0
+) -> Tuple[bool, float, float]:
+    """Measure USB stereo grab skew across synchronized frame captures."""
     cap_l = cv2.VideoCapture(left_dev, cv2.CAP_V4L2)
     cap_r = cv2.VideoCapture(right_dev, cv2.CAP_V4L2)
     for cap in (cap_l, cap_r):
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+        cap.set(cv2.CAP_PROP_FPS, 15)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    if not cap_l.isOpened() or not cap_r.isOpened():
+        cap_l.release()
+        cap_r.release()
+        raise RuntimeError(f"Could not open stereo V4L2 devices ({left_dev}, {right_dev})")
+    skews_ms: List[float] = []
+    try:
+        for _ in range(5):
+            cap_l.grab()
+            cap_r.grab()
+        for _ in range(max(10, int(samples))):
+            if not cap_l.grab():
+                continue
+            t0 = time.monotonic()
+            if not cap_r.grab():
+                continue
+            t1 = time.monotonic()
+            ok_l, _ = cap_l.retrieve()
+            ok_r, _ = cap_r.retrieve()
+            if ok_l and ok_r:
+                skews_ms.append((t1 - t0) * 1000.0)
+    finally:
+        cap_l.release()
+        cap_r.release()
+    if not skews_ms:
+        return False, 999.0, 999.0
+    med = float(np.median(skews_ms))
+    p95 = float(np.percentile(skews_ms, 95))
+    return (med <= max_median_ms), med, p95
+
+
+def capture_live_pairs(
+    left_dev: str, right_dev: str, width: int, height: int, count: int, exposure: float = 0.0
+) -> Tuple[List[np.ndarray], List[np.ndarray]]:
+    cap_l = cv2.VideoCapture(left_dev, cv2.CAP_V4L2)
+    cap_r = cv2.VideoCapture(right_dev, cv2.CAP_V4L2)
+    for cap in (cap_l, cap_r):
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
         cap.set(cv2.CAP_PROP_FPS, 30)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        if exposure > 0.0:
+            cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 1.0)
+            cap.set(cv2.CAP_PROP_EXPOSURE, exposure)
     if not cap_l.isOpened() or not cap_r.isOpened():
         raise RuntimeError(f"Could not open stereo V4L2 devices ({left_dev}, {right_dev})")
 
@@ -393,6 +442,8 @@ def main() -> None:
     parser.add_argument("--max-epipolar-rms", type=float, default=0.75,
                         help="Reject calibration above this rectified epipolar RMS (px)")
     parser.add_argument("--validate", default="", help="Validate an existing YAML and exit")
+    parser.add_argument("--verify-sync", action="store_true", help="Measure live USB grab skew between left and right cameras")
+    parser.add_argument("--exposure", type=float, default=0.0, help="Manual V4L2 exposure for sharp calibration (>0 enables)")
     parser.add_argument("--force", action="store_true", help="Write even if quality validation fails")
     parser.add_argument(
         "--out",
@@ -408,10 +459,16 @@ def main() -> None:
         print("[CALIB] PASS" if ok else "[CALIB] FAIL: " + "; ".join(msgs))
         raise SystemExit(0 if ok else 1)
 
+    if args.verify_sync:
+        ok_sync, med_ms, p95_ms = verify_live_sync(args.left_dev, args.right_dev, args.width, args.height)
+        status = "PASS" if ok_sync else "WARN"
+        print(f"[SYNC] {status}: grab_skew median={med_ms:.2f}ms, p95={p95_ms:.2f}ms (note: wire hardware FSYNC to guarantee true co-exposure)")
+        raise SystemExit(0 if ok_sync else 1)
+
     if args.left_glob and args.right_glob:
         imgs_l, imgs_r = load_image_folder(args.left_glob, args.right_glob)
     else:
-        imgs_l, imgs_r = capture_live_pairs(args.left_dev, args.right_dev, args.width, args.height, args.pairs)
+        imgs_l, imgs_r = capture_live_pairs(args.left_dev, args.right_dev, args.width, args.height, args.pairs, args.exposure)
 
     if args.board == "charuco":
         calib = calibrate_stereo_charuco(
