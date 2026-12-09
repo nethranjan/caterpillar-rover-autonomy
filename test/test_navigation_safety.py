@@ -502,6 +502,12 @@ class ProductionSafetyTests(unittest.TestCase):
             log_odds=np.zeros(shape, np.float32), ema_z=np.zeros(shape, np.float32),
             plane_slope=np.zeros(shape, np.float32), hit_count=np.zeros(shape, np.int32),
             crater_hits=np.zeros(shape, np.int32), crater_latched=np.zeros(shape, bool),
+            crater_last_s=np.full(shape, -100.0, np.float32),
+            crater_hits_min=6, crater_support_min=8,
+            crater_min_cells=16, crater_max_cells=220,
+            crater_min_extent_m=0.20, crater_max_extent_m=0.90,
+            crater_max_aspect=2.50, crater_min_fill=0.30,
+            crater_latch_ttl_s=15.0,
             observed=np.zeros(shape, bool),
             last_tof_hit_s=np.full(shape, -100.0, np.float32),
             last_cam_obs_s=np.full(shape, -100.0, np.float32),
@@ -517,19 +523,20 @@ class ProductionSafetyTests(unittest.TestCase):
         obj._cluster_obstacles = MethodType(ObstacleGapMapperNode._cluster_obstacles, obj)
         obj._build_inflated_costmap = MethodType(ObstacleGapMapperNode._build_inflated_costmap, obj)
 
-        # A real 0.5 m crater: a 3x3 patch of clearly depressed cells at world
+        # A real 0.5 m crater: a 5x5 patch of clearly depressed cells at world
         # (3.92, 2.42) must be seen on several frames before it latches.
         # Plus a negative outlier in Berm Construction Zone (wx=1.00, wy=0.75 -> base_x=-1.00, base_y=-1.65)
         pts = []
-        for dx in (-0.05, 0.0, 0.05):
-            for dy in (-0.05, 0.0, 0.05):
+        for dx in (-0.10, -0.05, 0.0, 0.05, 0.10):
+            for dy in (-0.10, -0.05, 0.0, 0.05, 0.10):
                 pts.append([1.92 + dx, 0.02 + dy, -0.10, 1.0, -0.10, 0.0])
         pts.append([-1.00, -1.65, -0.12, 1.0, -0.12, 0.0])
         pts = np.array(pts, dtype=np.float32)
         cloud = PointCloud2(width=len(pts), height=1, point_step=24, row_step=24 * len(pts), is_dense=True, data=pts.tobytes())
         cloud.header.stamp = Time(sec=5)
-        for _ in range(3):
+        for _ in range(6):
             ObstacleGapMapperNode._on_cloud(obj, cloud)
+        ObstacleGapMapperNode._detect_craters_from_map(obj)
 
         # Subsequent ground rays cast past (3.92, 2.42) out to wx=5.50 must not erase the latched crater
         gnd = np.array([[3.50, 0.02, 0.00, 1.0, 0.00, 0.0]], dtype=np.float32)
@@ -572,6 +579,111 @@ class ProductionSafetyTests(unittest.TestCase):
         self.assertEqual(int(g[cy, cx + 21]), 100)   # unseen inside halo -> lethal
         self.assertGreaterEqual(int(g[cy, cx + 16]), 50)  # halo priced, not free
         self.assertEqual(int(g[cy, cx + 32]), -1)    # unseen outside halo stays explorable
+
+    def test_map_level_crater_relief_latches_real_bowl_only(self):
+        # A broad shallow bowl is visible in the multi-frame votes even when a
+        # single-frame plane fit hides it. Only compact, round components latch;
+        # flat sand, rocks and the excluded zones never produce one.
+        shape = (100, 180)
+        res = .05
+        gx = (np.arange(180) + .5) * res
+        gy = (np.arange(100) + .5) * res
+        xx, yy = np.meshgrid(gx, gy)
+        obj = SimpleNamespace(
+            RES_M=res, nx=180, ny=100,
+            ema_z=np.zeros(shape, np.float32),
+            log_odds=np.full(shape, -1.0, np.float32),
+            observed=np.ones(shape, bool),
+            crater_latched=np.zeros(shape, bool),
+            crater_hits=np.zeros(shape, np.int32),
+            crater_last_s=np.zeros(shape, np.float32),
+            exclude_competition_crater_zones=True,
+            crater_hits_min=6, crater_support_min=8,
+            crater_min_cells=16, crater_max_cells=220,
+            crater_min_extent_m=0.20, crater_max_extent_m=0.90,
+            crater_max_aspect=2.50, crater_min_fill=0.30,
+            crater_latch_ttl_s=15.0,
+        )
+        # Broad 0.12 m bowl at a real crater location, seen for 10 frames.
+        bowl = ((xx - 3.90) ** 2 + (yy - 2.40) ** 2) <= 0.20 ** 2
+        obj.ema_z[bowl] = -0.12
+        obj.crater_hits[bowl] = 10
+        # A tall rock (must be ignored) and a bowl inside the excavation zone
+        # (must be excluded by competition rules).
+        obj.ema_z[int(1.00 / res), int(5.50 / res)] = 0.30
+        exc = ((xx - 8.00) ** 2 + (yy - 2.50) ** 2) <= 0.20 ** 2
+        obj.ema_z[exc] = -0.12
+        obj.crater_hits[exc] = 10
+        ObstacleGapMapperNode._detect_craters_from_map(obj)
+        self.assertTrue(obj.crater_latched[int(2.40 / res), int(3.90 / res)])
+        self.assertGreater(int(obj.crater_latched.sum()), 6)
+        self.assertFalse(obj.crater_latched[:, int(7.45 / res):].any())
+        # Flat sand around the rock must not become a crater.
+        self.assertFalse(obj.crater_latched[int(1.65 / res), int(5.50 / res)])
+
+    def test_map_level_crater_rejects_elongated_depth_bias_band(self):
+        # Range-dependent stereo bias shows up as a long monotonic trench, not
+        # a bowl. Latching it used to weld an 8400-cell lethal blob into the map
+        # and deadlock the rover. The compact-bowl gate must reject it while
+        # still latching a real crater elsewhere in the same frame.
+        shape = (100, 180)
+        res = .05
+        gy, gx = np.mgrid[0:100, 0:180]
+        xx, yy = (gx + .5) * res, (gy + .5) * res
+        obj = SimpleNamespace(
+            RES_M=res, nx=180, ny=100,
+            ema_z=np.zeros(shape, np.float32),
+            log_odds=np.full(shape, -1.0, np.float32),
+            observed=np.ones(shape, bool),
+            crater_latched=np.zeros(shape, bool),
+            crater_hits=np.zeros(shape, np.int32),
+            crater_last_s=np.zeros(shape, np.float32),
+            exclude_competition_crater_zones=True,
+            crater_hits_min=6, crater_support_min=8,
+            crater_min_cells=16, crater_max_cells=220,
+            crater_min_extent_m=0.20, crater_max_extent_m=0.90,
+            crater_max_aspect=2.50, crater_min_fill=0.30,
+            crater_latch_ttl_s=15.0,
+        )
+        # Long 3.5 m trench (a bias band), 4 cm wide.
+        band = (np.abs(yy - 4.20) <= 0.04) & (xx > 2.20) & (xx < 5.70)
+        obj.ema_z[band] = -0.14
+        obj.crater_hits[band] = 10
+        # Real compact bowl.
+        bowl = ((xx - 3.90) ** 2 + (yy - 2.40) ** 2) <= 0.20 ** 2
+        obj.ema_z[bowl] = -0.12
+        obj.crater_hits[bowl] = 10
+        ObstacleGapMapperNode._detect_craters_from_map(obj)
+        self.assertTrue(obj.crater_latched[int(2.40 / res), int(3.90 / res)])
+        self.assertFalse(obj.crater_latched[int(4.20 / res), :].any())
+
+    def test_crater_latch_expires_without_fresh_evidence(self):
+        # A false crater must not live forever. Once its evidence ages past the
+        # TTL the hazard must disappear, otherwise halos accumulate all run.
+        shape = (100, 180)
+        obj = SimpleNamespace(
+            RES_M=.05, nx=180, ny=100,
+            ema_z=np.zeros(shape, np.float32),
+            log_odds=np.full(shape, -1.0, np.float32),
+            observed=np.ones(shape, bool),
+            crater_latched=np.zeros(shape, bool),
+            crater_hits=np.zeros(shape, np.int32),
+            crater_last_s=np.zeros(shape, np.float32),
+            exclude_competition_crater_zones=True,
+            crater_hits_min=6, crater_support_min=8,
+            crater_min_cells=16, crater_max_cells=220,
+            crater_min_extent_m=0.20, crater_max_extent_m=0.90,
+            crater_max_aspect=2.50, crater_min_fill=0.30,
+            crater_latch_ttl_s=15.0,
+            get_clock=None,
+        )
+        # now_s=0, last evidence 20 s ago -> stale.
+        obj.crater_last_s[:] = -20.0
+        obj.crater_hits[:] = 10
+        obj.crater_latched[:] = True
+        ObstacleGapMapperNode._detect_craters_from_map(obj)
+        self.assertFalse(obj.crater_latched.any())
+        self.assertFalse(obj.crater_hits.any())
 
     def test_inflated_halo_never_buries_rover_footprint(self):
         # Stereo can refine a boulder's position until its inflated halo covers

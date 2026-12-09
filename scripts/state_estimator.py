@@ -71,6 +71,11 @@ class StateEstimatorNode(Node):
 
         self.declare_parameter("use_ground_truth", False)
         self.declare_parameter("calibration_file", "")
+        self.declare_parameter(
+            "sensor_calibration_file",
+            os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                         "config", "sensor_calibration.yaml"),
+        )
         self.declare_parameter("initial_world_x", 1.00)
         self.declare_parameter("initial_world_y", 3.25)
         self.declare_parameter("initial_world_yaw", 0.0)
@@ -148,6 +153,15 @@ class StateEstimatorNode(Node):
         self.dist_coeffs: Optional[np.ndarray] = None
         self.rect_R1 = np.eye(3)
         self._load_calibration_yaml()
+        # Multi-sensor calibration: wheel odometry scale from the ToF/odom/IMU
+        # tool. Identity by default, so simulation and an uncalibrated rover are
+        # unaffected.
+        self.odom_scale = 1.0
+        self.imu_gyro_bias_yaml = 0.0
+        self.imu_gyro_noise_density = 0.0
+        self._load_sensor_calibration_yaml()
+        # Feed the Allan-derived gyro noise density into the EKF process noise.
+        self.filter.yaw_noise_density = self.imu_gyro_noise_density
         self.img_buf: deque = deque(maxlen=6)
         self.depth_buf: deque = deque(maxlen=6)
         self.prev_vo_t: Optional[float] = None
@@ -216,6 +230,32 @@ class StateEstimatorNode(Node):
             )
         except Exception as exc:
             self.get_logger().warn(f"Failed loading calibration YAML in StateEstimator ({exc}); using pinhole.")
+
+    def _load_sensor_calibration_yaml(self) -> None:
+        path = str(self.get_parameter("sensor_calibration_file").value)
+        if not path or not os.path.exists(path):
+            return
+        try:
+            with open(path, "r") as f:
+                cfg = yaml.safe_load(f) or {}
+            odom = cfg.get("odom", {})
+            scale = float(odom.get("scale", 1.0))
+            if 0.5 <= scale <= 2.0:
+                self.odom_scale = scale
+            imu = cfg.get("imu", {})
+            bias = imu.get("gyro_bias_rad_s", [0.0, 0.0, 0.0])
+            self.imu_gyro_noise_density = float(imu.get("gyro_noise_density", 0.0))
+            if cfg.get("is_calibrated", False) and int(imu.get("samples", 0)) >= 50:
+                self.imu_gyro_bias_yaml = float(bias[2])
+                self.gyro_bias_z = self.imu_gyro_bias_yaml
+                self._bias_calibrated = True
+            if abs(self.odom_scale - 1.0) > 1e-6 or self._bias_calibrated:
+                self.get_logger().info(
+                    f"Loaded sensor calibration: odom_scale={self.odom_scale:.4f} "
+                    f"gyro_bias_z={self.gyro_bias_z:+.5f}"
+                )
+        except Exception as exc:
+            self.get_logger().warn(f"Failed loading sensor calibration YAML ({exc}); using identity.")
 
     def _now_sec(self) -> float:
         return self.get_clock().now().nanoseconds * 1e-9
@@ -331,6 +371,7 @@ class StateEstimatorNode(Node):
                 dy_o = oy - oy0
                 # Project displacement onto wheel-odom heading to get signed forward step
                 ds_wheel = math.cos(oyaw0) * dx_o + math.sin(oyaw0) * dy_o
+                ds_wheel *= float(getattr(self, "odom_scale", 1.0))
 
                 # Detect skid-steer sand slip by comparing encoder yaw rate vs IMU gyro
                 slip_err = abs(w_enc - self.wz)

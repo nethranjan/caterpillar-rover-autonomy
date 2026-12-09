@@ -151,13 +151,30 @@ Stop criterion: unplug/disable the IMU → within 0.4 s `cmd_vel` must go to zer
 
 1. Mount cameras on the rover at the **measured** baseline; update `baseline_m`
    and `cam_mount_*` in `config/ov9281_stereo_calib.yaml`.
-2. Capture and solve:
+2. Capture and solve (chessboard, or the more robust ChArUco target):
 
 ```bash
+# Chessboard
 ros2 run rover_sim stereo_calibration_tool.py \
     --left-dev /dev/video0 --right-dev /dev/video2 \
-    --cols 9 --rows 6 --square-m <measured> --pairs 20
+    --cols 9 --rows 6 --square-m <measured> --pairs 20 --board chessboard
+
+# ChArUco (tolerates partial occlusion; needs the board size in metres)
+ros2 run rover_sim stereo_calibration_tool.py \
+    --left-dev /dev/video0 --right-dev /dev/video2 \
+    --cols 7 --rows 5 --square-m <measured> --marker-m <measured> \
+    --pairs 20 --board charuco
 ```
+
+The tool prints reprojection and rectified **epipolar** RMS and refuses to save
+when either exceeds `--max-rms 1.0` / `--max-epipolar-rms 0.75` px (override with
+`--force` only if you understand the risk). ChArUco corners are refined to
+sub-pixel accuracy and views whose reprojection error is far above the cohort
+are dropped before a second stereo solve; pass `--rational` to fit the
+8-parameter rational lens model on a wide-FOV pair. Re-validate an existing file
+with `--validate config/ov9281_stereo_calib.yaml`. At runtime the depth node also
+rejects a calibration that fails these gates and falls back to ToF instead of
+publishing geometrically wrong depth.
 
 3. Set `is_calibrated: true` and copy the generated YAML over
    `config/ov9281_stereo_calib.yaml`. Keep the original template.
@@ -189,6 +206,27 @@ reported ground/plane distance is within ±2 cm at the image centre.
   measured bus voltage/current; the bridge publishes them only when finite.
 - Keep `TEL` fields `nan` until the sensors are actually wired — that is the safe
   default and the bridge honours it.
+- Calibrate the ToF faces, wheel odometry and IMU bias with the companion tool
+  (it writes `config/sensor_calibration.yaml`, consumed by the mapper and the
+  state estimator):
+
+```bash
+# ToF affine fit: true = scale*measured + bias, robust to a stuck face
+ros2 run rover_sim sensor_calibration_tool.py tof --prompt \
+    --distances 0.30,0.60,1.00,1.50
+# Odometry scale from a tape-measured straight line
+ros2 run rover_sim sensor_calibration_tool.py odom --distance 3.00
+# Stationary gyro/accel bias
+ros2 run rover_sim sensor_calibration_tool.py imu --window 20
+```
+
+  The tool re-derives the camera/ToF fusion weights from the calibration
+  residuals (inverse-variance style) and clamps them, so one noisy face cannot
+  disable the primary camera. ToF fits use a Theil-Sen estimator plus MAD
+  sigma-clipping, so a stuck or crosstalk face is rejected rather than dragging
+  the affine fit. The IMU mode also computes the **overlapping Allan deviation**
+  (IEEE Std 952) and writes the gyro/accel white-noise density for EKF process
+  noise. Identity values are safe for simulation.
 
 Acceptance: `ros2 topic hz /tof/front_left` > 5 Hz; E-stop and power telemetry
 logged in `logs/` during a 60 s idle run.

@@ -380,11 +380,12 @@ class MissionStateMachineNode(Node):
             berm = (self.berm_x, self.berm_y)
         bx, by = berm
         raw_candidates = [
-            (2.48, min(1.30, max(0.62, by)), 0.0),
-            (2.42, min(1.38, max(0.62, by + 0.35)), 6.0),
-            (2.42, max(0.60, min(1.30, by - 0.30)), 6.0),
-            (2.16, 1.88, 10.0),
-            (max(0.68, min(1.82, bx)), 1.98, 12.0),
+            (2.14, min(1.32, max(0.62, by)), 0.0),
+            (2.45, min(1.30, max(0.62, by)), 2.0),
+            (max(0.72, min(1.78, bx)), 1.78, 4.0),
+            (2.38, min(1.42, max(0.62, by + 0.35)), 6.0),
+            (2.38, max(0.60, min(1.30, by - 0.30)), 6.0),
+            (2.14, 1.84, 8.0),
         ]
         best_score = 1e18
         best_stage = None
@@ -904,17 +905,25 @@ class MissionStateMachineNode(Node):
                 self._rev_progress_s = now_s
             in_zone = (rx <= 2.00 and ry <= 1.50)
             rev_stalled = (now_s - self._rev_progress_s) >= 4.5 and dist_to_stop > 0.35
-            if dist_to_stop <= self.berm_align_tol_m or (state_elapsed >= 3.5 and in_zone and dist_to_stop <= 0.24) or (state_elapsed >= 6.5 and in_zone and dist_to_stop <= 0.35):
+            if dist_to_stop <= self.berm_align_tol_m or (state_elapsed >= 3.5 and in_zone and dist_to_stop <= 0.24) or (state_elapsed >= 6.0 and in_zone and dist_to_stop <= 0.45):
                 self._transition("DUMP_IN_OVAL_BERM", now_ns)
             elif state_elapsed >= 8.5 or rev_stalled:
                 self.get_logger().warn("Reverse berm entry blocked/stalled; switching to direct berm alignment.")
                 self._transition("ALIGN_OVAL_BERM", now_ns)
 
         elif self.state == "ALIGN_OVAL_BERM":
-            # Legacy direct alignment fallback
-            self._send_command(self.berm_x, self.berm_y, min(self.max_speed, 0.24), "BERM_ALIGN", 0.0, False, 0.0)
+            # Direct alignment fallback toward selected oval berm deposit point
+            bx_t, by_t = self._berm_deposit_xy if self.berm_pattern_enabled else (self.berm_x, self.berm_y)
+            self._send_command(bx_t, by_t, min(self.max_speed, 0.24), "BERM_ALIGN", 0.0, False, 0.0)
+            dist_to_target = math.hypot(bx_t - rx, by_t - ry)
             dist_to_center = math.hypot(self.berm_x - rx, self.berm_y - ry)
-            if dist_to_center <= self.berm_align_tol_m or (state_elapsed >= 3.5 and dist_to_center <= 0.30):
+            in_zone = (rx <= 2.05 and ry <= 1.55)
+            if (
+                dist_to_target <= self.berm_align_tol_m
+                or (state_elapsed >= 3.5 and dist_to_target <= 0.30)
+                or (state_elapsed >= 8.0 and in_zone and dist_to_target <= 0.48)
+                or (state_elapsed >= 16.0 and rx <= 2.15 and ry <= 1.65 and dist_to_center <= 0.65)
+            ):
                 self._transition("DUMP_IN_OVAL_BERM", now_ns)
 
         elif self.state == "DUMP_IN_OVAL_BERM":

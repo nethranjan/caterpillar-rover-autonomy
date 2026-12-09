@@ -144,9 +144,12 @@ class PlanarEKF:
     VO relative poses are correlated with their anchor; callers must include anchor
     uncertainty in R. This is a planar filter, not a full visual-inertial SLAM system.
     """
-    def __init__(self, x, y, yaw):
+    def __init__(self, x, y, yaw, yaw_noise_density: float = 0.0):
         self.state = np.array([x, y, yaw], dtype=float)
         self.P = np.diag([.08**2, .08**2, .08**2])
+        # Calibrated gyro white-noise density (rad/s/sqrt(Hz)) from the Allan
+        # deviation. 0.0 keeps the legacy heuristic for uncalibrated units.
+        self.yaw_noise_density = max(0.0, float(yaw_noise_density))
 
     def predict(self, distance=0.0, yaw_delta=0.0, slip=0.0, dt=0.02):
         theta = self.state[2] + .5 * yaw_delta
@@ -155,7 +158,13 @@ class PlanarEKF:
         self.state += [distance * math.cos(theta), distance * math.sin(theta), yaw_delta]
         self.state[2] = angle(self.state[2])
         pos_var = .00002 * dt + (abs(distance) * (.05 + .8 * slip))**2
-        yaw_var = .0001 * dt + (.03 * abs(yaw_delta))**2
+        # Discrete-time gyro white noise contributes N^2 * dt to yaw variance;
+        # the heading-proportional term covers scale/slip error on top.
+        yaw_var = (
+            .0001 * dt
+            + self.yaw_noise_density ** 2 * max(dt, 1e-6)
+            + (.03 * abs(yaw_delta)) ** 2
+        )
         self.P = F @ self.P @ F.T + np.diag([pos_var, pos_var, yaw_var])
 
     def update(self, measurement, covariance, gate=16.27):

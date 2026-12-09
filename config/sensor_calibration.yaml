@@ -1,0 +1,46 @@
+# Multi-sensor calibration produced by scripts/sensor_calibration_tool.py
+#
+# ToF: true_range = scale * measured_range + bias_m
+#   Run on the real rover with a flat target at several measured distances:
+#     python3 scripts/sensor_calibration_tool.py tof --prompt \
+#       --distances 0.30,0.60,1.00,1.50,2.00
+# Odom: scale = true_distance / encoder_distance; wheel_radius_m is the
+#   corrected radius used by the encoder odometry node.
+# Fusion: evidence weights consumed by obstacle_gap_mapper.py. They are
+#   re-derived from the calibration residuals by the tool.
+#
+# The identity values below are safe for simulation and for an uncalibrated
+# rover; the mapper falls back to them when this file is absent.
+
+is_calibrated: false
+
+tof:
+  front_left:  {scale: 1.0, bias_m: 0.0, rms_m: 0.0, samples: 0}
+  front_right: {scale: 1.0, bias_m: 0.0, rms_m: 0.0, samples: 0}
+  left:        {scale: 1.0, bias_m: 0.0, rms_m: 0.0, samples: 0}
+  right:       {scale: 1.0, bias_m: 0.0, rms_m: 0.0, samples: 0}
+  rear:        {scale: 1.0, bias_m: 0.0, rms_m: 0.0, samples: 0}
+
+odom:
+  scale: 1.0
+  wheel_radius_m: 0.075
+  rms_m: 0.0
+  samples: 0
+
+imu:
+  gyro_bias_rad_s: [0.0, 0.0, 0.0]
+  accel_bias_m_s2: [0.0, 0.0, 0.0]
+  gyro_std_rad_s: 0.0
+  accel_std_m_s2: 0.0
+  gyro_noise_density: 0.0
+  accel_noise_density: 0.0
+  allan_tau_s: []
+  allan_adev_rad_s: []
+  samples: 0
+
+fusion:
+  stereo_weight: 1.0
+  tof_weight: 1.0
+  stereo_min_confidence: 0.15
+  tof_min_confidence: 0.20
+  agreement_bonus: 0.80

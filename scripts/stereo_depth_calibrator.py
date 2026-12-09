@@ -129,6 +129,10 @@ class StereoDepthCalibratorNode(Node):
         self.declare_parameter("target_fps", 8.0)
         self.declare_parameter("simulate_calibration_failure", False)
         self.declare_parameter("require_calibrated", False)
+        # A calibration that does not actually rectify the pair is worse than
+        # the pinhole fallback: mismatched epipolar lines produce false depth.
+        self.declare_parameter("max_reproj_rms_px", 1.0)
+        self.declare_parameter("max_epipolar_rms_px", 0.75)
 
         cv2.setUseOptimized(True)
         cv2.setNumThreads(int(self.get_parameter("opencv_threads").value))
@@ -191,8 +195,12 @@ class StereoDepthCalibratorNode(Node):
         self._plane_normal = np.array([0.0, 0.0, 1.0], dtype=np.float32)
         self._plane_d = 0.0
 
-        # StereoSGBM-3WAY tuned for i3 CPU (320x180, B=250mm, numDisparities=80 -> min range 0.42m, 1.67x depth precision)
-        self.num_disparities = 80
+        # StereoSGBM-3WAY scaled to process_width (80 at 320x180, 160 at 640x360 -> ~0.42m min range at B=250mm)
+        fx_full_est = self.fx if self.fx is not None else (1280.0 / (2.0 * math.tan(1.75 / 2.0)))
+        calib_w = float(self.calib_size[0]) if self.calib_size is not None else 1280.0
+        fx_proc_est = fx_full_est * (float(self.proc_w) / calib_w)
+        req_disp = (fx_proc_est * self.baseline) / max(0.38, self.min_depth + 0.09)
+        self.num_disparities = max(64, min(192, int(math.ceil(req_disp / 16.0)) * 16))
         block_size = 5
         self.sgbm_left = cv2.StereoSGBM_create(
             minDisparity=0,
@@ -245,6 +253,22 @@ class StereoDepthCalibratorNode(Node):
                 return
             w = int(cfg["image_width"])
             h = int(cfg["image_height"])
+            # Reject a calibration that does not meet its own quality report
+            # BEFORE it touches the intrinsics: a stereo pair with a bad epipolar
+            # fit produces plausible-looking but geometrically wrong depth, which
+            # is more dangerous than the honest pinhole/ToF fallback.
+            rms = float(cfg.get("rms_reprojection_error", 0.0))
+            epi = float(cfg.get("epipolar_rms_px", 0.0))
+            max_rms = float(self.get_parameter("max_reproj_rms_px").value)
+            max_epi = float(self.get_parameter("max_epipolar_rms_px").value)
+            if (rms > 0.0 and rms > max_rms) or (epi > 0.0 and epi > max_epi):
+                self.get_logger().error(
+                    f"Stereo calibration quality rejected (rms={rms:.3f}px > {max_rms}, "
+                    f"epipolar={epi:.3f}px > {max_epi}); using ToF fallback."
+                )
+                self.calibration_failed = True
+                self.cal_fail_reason = "calibration_quality_rejected"
+                return
             K1 = _load_yaml_matrix(cfg["camera_matrix_left"])
             D1 = _load_yaml_matrix(cfg["distortion_coefficients_left"])
             K2 = _load_yaml_matrix(cfg["camera_matrix_right"])
@@ -264,7 +288,8 @@ class StereoDepthCalibratorNode(Node):
             self.calib_size = (w, h)
             self.is_calibrated = True
             self.get_logger().info(
-                f"Loaded stereo rectification YAML ({w}x{h}, fx={self.fx:.1f}, B={self.baseline*1000:.1f}mm)"
+                f"Loaded stereo rectification YAML ({w}x{h}, fx={self.fx:.1f}, "
+                f"B={self.baseline*1000:.1f}mm, rms={rms:.3f}px, epi={epi:.3f}px)"
             )
         except Exception as exc:
             self.get_logger().warn(f"Failed loading stereo calibration YAML ({exc}); using pinhole fallback.")

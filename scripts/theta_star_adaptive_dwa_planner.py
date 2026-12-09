@@ -130,6 +130,8 @@ class ThetaStarAdaptiveDwaNode(Node):
 
         self._cached_path: List[Tuple[float, float]] = []
         self._cached_plan_goal: Optional[Tuple[float, float]] = None
+        self._last_failed_plan_s: float = -10.0
+        self._failed_plan_goal: Optional[Tuple[float, float]] = None
         self._plan_tick = 0
         self._last_cmd = (0.0, 0.0)
         self._pivot_dir = 0
@@ -447,7 +449,31 @@ class ThetaStarAdaptiveDwaNode(Node):
             return route
         res = self.costmap.info.resolution
         h, w = planning_grid.shape
-        sx_i, sy_i = math.floor(start_xy[0] / res), math.floor(start_xy[1] / res)
+        gx_i = max(0, min(w - 1, math.floor(goal_xy[0] / res)))
+        gy_i = max(0, min(h - 1, math.floor(goal_xy[1] / res)))
+        eff_goal = goal_xy
+        if planning_grid[gy_i, gx_i] < 0 or planning_grid[gy_i, gx_i] >= 95:
+            # Snap blocked goal to nearest clear cell within 0.55 m
+            g_cands = []
+            for dy in range(-11, 12):
+                for dx in range(-11, 12):
+                    nx_i, ny_i = gx_i + dx, gy_i + dy
+                    if 0 <= nx_i < w and 0 <= ny_i < h and 0 <= planning_grid[ny_i, nx_i] < 95:
+                        d2 = dx * dx + dy * dy
+                        if d2 <= 121:
+                            g_cands.append((d2, int(planning_grid[ny_i, nx_i]), (nx_i + 0.5) * res, (ny_i + 0.5) * res))
+            if g_cands:
+                g_cands.sort(key=lambda t: (t[0], t[1]))
+                eff_goal = (g_cands[0][2], g_cands[0][3])
+                route = plan_route(planning_grid, res, start_xy, eff_goal)
+                if route:
+                    return route
+
+        sx_i = max(0, min(w - 1, math.floor(start_xy[0] / res)))
+        sy_i = max(0, min(h - 1, math.floor(start_xy[1] / res)))
+        # Only search neighbor starts when start itself lies inside a blocked/inflated cell
+        if 0 <= planning_grid[sy_i, sx_i] < 95:
+            return []
         cands = []
         for dy in range(-14, 15):
             for dx in range(-14, 15):
@@ -464,10 +490,10 @@ class ThetaStarAdaptiveDwaNode(Node):
             if any(math.hypot(px - tx, py - ty) < 0.22 for tx, ty in tried):
                 continue
             tried.append((px, py))
-            route = plan_route(planning_grid, res, (px, py), goal_xy)
+            route = plan_route(planning_grid, res, (px, py), eff_goal)
             if route:
                 return [start_xy] + route
-            if len(tried) >= 6:
+            if len(tried) >= 4:
                 break
         return []
 
@@ -586,10 +612,11 @@ class ThetaStarAdaptiveDwaNode(Node):
         # Unseen ground is only traversable at a crawl with a clear front arc, and
         # never while a depression is already being observed.
         crawl = float(getattr(self, "unknown_crawl_speed", 0.20))
+        r_flat_ms = 0.115 / math.sin(max(0.20, 0.55 + float(getattr(self, "rover_pitch", 0.0))))
         crater_near = max(
             float(getattr(self, "crater_max_cl", 0.22)),
             float(getattr(self, "crater_max_cr", 0.22)),
-        ) > 0.30
+        ) > max(0.30, r_flat_ms + 0.070)
         front_clear = min(
             float(getattr(self, "tof_min_fl", 4.0)),
             float(getattr(self, "tof_min_fr", 4.0)),
@@ -670,7 +697,7 @@ class ThetaStarAdaptiveDwaNode(Node):
         if now_ns > self._escape_cooldown_ns:
             eff_crater_pitch = max(0.20, 0.55 + self.rover_pitch)
             r_flat = 0.115 / math.sin(eff_crater_pitch)
-            front_cutoff = 0.24 if self.torque_profile == "DIG_HIGH_TORQUE" else 0.34
+            front_cutoff = 0.24 if self.torque_profile == "DIG_HIGH_TORQUE" else 0.40
             front_ir_danger = min(self.sharp_min_fl, self.sharp_min_fr) < front_cutoff
             front_tof_danger = front_tof_min < front_cutoff
             front_danger = front_ir_danger or front_tof_danger
@@ -742,15 +769,15 @@ class ThetaStarAdaptiveDwaNode(Node):
             and front_tof_min >= 1.10
         )
         v_cap = eff_speed_limit
-        if max_cost_ahead >= 90:
-            v_cap = min(v_cap, 0.30)
-        elif max_cost_ahead >= (78 if dual_clear_corridor else 62):
-            v_cap = min(v_cap, 0.50)
-        if front_tof_min < 1.10:
-            tof_cap = 0.24 + (eff_speed_limit - 0.24) * max(0.0, min(1.0, (front_tof_min - 0.35) / 0.75))
+        if max_cost_ahead >= 88:
+            v_cap = min(v_cap, 0.28)
+        elif max_cost_ahead >= (72 if dual_clear_corridor else 55):
+            v_cap = min(v_cap, 0.46)
+        if front_tof_min < 1.25:
+            tof_cap = 0.24 + (eff_speed_limit - 0.24) * max(0.0, min(1.0, (front_tof_min - 0.42) / 0.83))
             v_cap = min(v_cap, tof_cap)
-        if min(tof_l, tof_r) < 0.42:
-            v_cap = min(v_cap, 0.36)
+        if min(tof_l, tof_r) < 0.52:
+            v_cap = min(v_cap, 0.34)
         # Turn-aware cornering cap: shed speed before sharp bends near obstacles
         if abs(heading_err) > 0.65 and (max_cost_ahead >= 60 or front_tof_min < 1.35):
             v_cap = min(v_cap, max(0.24, eff_speed_limit * (1.0 - 0.35 * min(1.0, abs(heading_err) / 1.5))))
@@ -814,7 +841,7 @@ class ThetaStarAdaptiveDwaNode(Node):
 
             step_limit = 101 if (escaping_fringe and step_i < 6) else 95
             blocked |= (c_step >= step_limit)
-            clear_pen += c_step * 0.0080 + np.maximum(0.0, c_step - 60.0) * 0.05
+            clear_pen += c_step * 0.0110 + np.maximum(0.0, c_step - 50.0) * 0.060
 
         # Terminal braking tail: a trajectory is admissible only if it can stop.
         bv, bw = v_flat.copy(), w_flat.copy()
@@ -902,13 +929,13 @@ class ThetaStarAdaptiveDwaNode(Node):
         end_heading = np.abs(np.arctan2(np.sin(tgt_brg - pyaw), np.cos(tgt_brg - pyaw)))
         # Side & front ToF clearance bias + approved wide-gap centering bias
         tof_bias = np.zeros_like(w_flat)
-        if tof_l < 0.55:
-            tof_bias -= (0.55 - tof_l) * 1.4 * np.maximum(0.0, w_flat)
-        if tof_r < 0.55:
-            tof_bias -= (0.55 - tof_r) * 1.4 * np.maximum(0.0, -w_flat)
-        if front_tof_min < 1.50 and abs(tof_fl - tof_fr) > 0.15:
+        if tof_l < 0.65:
+            tof_bias -= (0.65 - tof_l) * 1.6 * np.maximum(0.0, w_flat)
+        if tof_r < 0.65:
+            tof_bias -= (0.65 - tof_r) * 1.6 * np.maximum(0.0, -w_flat)
+        if front_tof_min < 1.65 and abs(tof_fl - tof_fr) > 0.12:
             steer_dir = 1.0 if tof_fl > tof_fr else -1.0
-            tof_bias += 0.28 * steer_dir * w_flat
+            tof_bias += 0.34 * steer_dir * w_flat
         gap = getattr(self, "approved_gap", None)
         eff_heading = end_heading
         if gap is not None:
@@ -980,7 +1007,7 @@ class ThetaStarAdaptiveDwaNode(Node):
         rx, ry, ryaw = self.rover_world
         tx, ty = target_xy
         dist = math.hypot(tx - rx, ty - ry)
-        if dist > 0.22:
+        if dist > 0.34:
             return self._adaptive_dwa(target_xy, speed_override=min(self.speed_limit, 0.36))
 
         yaw_err = normalize_angle(target_yaw - ryaw)
@@ -1473,10 +1500,20 @@ class ThetaStarAdaptiveDwaNode(Node):
                 _, _, cte_prev = self._polyline_lookahead(self._cached_path, rx, ry, 0.8)
             must_replan = len(self._cached_path) < 2 or path_blocked or goal_moved or cte_prev > 0.70
             periodic_check = (not must_replan) and (self._plan_tick % 40 == 0)
-            if must_replan or periodic_check:
+            failed_goal_same = (
+                self._failed_plan_goal is not None
+                and math.hypot(gx - self._failed_plan_goal[0], gy - self._failed_plan_goal[1]) <= 0.25
+            )
+            fail_cooldown = (len(self._cached_path) < 2) and failed_goal_same and ((now_s - self._last_failed_plan_s) < 1.2)
+            if (must_replan or periodic_check) and not fail_cooldown:
                 t0_plan = time.perf_counter()
                 cand_path = self._lazy_theta_star((rx, ry), (gx, gy))
                 plan_ms = (time.perf_counter() - t0_plan) * 1000.0
+                if not cand_path:
+                    self._last_failed_plan_s = now_s
+                    self._failed_plan_goal = (gx, gy)
+                else:
+                    self._failed_plan_goal = None
                 accept_cand = bool(cand_path) and must_replan
                 if periodic_check and len(cand_path) >= 2:
                     # Corridor hysteresis: compare remaining length from current pose, and never snap >75 deg off heading.
