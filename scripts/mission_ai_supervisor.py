@@ -42,9 +42,10 @@ class SupervisorConfig:
     # Excavation Zone: x in [7.5, 9.0], y in [0.0, 5.0]; usable sand slightly inside.
     excav_x: Tuple[float, float] = (7.55, 8.85)
     excav_y: Tuple[float, float] = (0.60, 4.30)
-    # Construction Zone: 2.0 x 1.5 m at (1.0, 0.75). Berm centre matches the FSM.
+    # Construction Zone: 2.0 x 1.5 m at (1.0, 0.75). Target Oval Berm: 1.25 x 0.90 m (radii 0.625, 0.45).
     berm_center: Tuple[float, float] = (1.00, 0.75)
     berm_half: Tuple[float, float] = (0.95, 0.65)
+    oval_radii: Tuple[float, float] = (0.625, 0.45)
     # Bucket swath and overlap used by the coverage planner.
     bucket_width_m: float = 0.30
     lane_overlap_m: float = 0.05
@@ -537,18 +538,27 @@ class BermPlanner:
 
     def point(self, index: int) -> Tuple[float, float]:
         cx, cy = self.cfg.berm_center
-        a = self.cfg.berm_half[0] * 0.58
-        b = self.cfg.berm_half[1] * 0.52
+        rx, ry = self.cfg.oval_radii
+        # Keep ring centers >=20 cm inside the 1.25m x 0.90m oval so hopper tolerance never spills outside.
+        a = rx * 0.56
+        b = ry * 0.52
         ang = 2.0 * math.pi * (index % self.n) / self.n
         # Start at the east side (the rover reverses in from x>2), then walk the oval.
         x = cx + a * math.cos(ang)
         y = cy + b * math.sin(ang)
         return (float(x), float(y))
 
+    def inside_oval(self, x: float, y: float, margin_m: float = 0.0) -> bool:
+        cx, cy = self.cfg.berm_center
+        rx, ry = self.cfg.oval_radii
+        ax = max(0.05, rx - float(margin_m))
+        by = max(0.05, ry - float(margin_m))
+        return (((x - cx) / ax) ** 2 + ((y - cy) / by) ** 2) <= 1.0
+
     def inside(self, x: float, y: float) -> bool:
         cx, cy = self.cfg.berm_center
         hx, hy = self.cfg.berm_half
-        return abs(x - cx) <= hx and abs(y - cy) <= hy
+        return (abs(x - cx) <= hx and abs(y - cy) <= hy) and self.inside_oval(x, y)
 
 
 # ---------------------------------------------------------------------------

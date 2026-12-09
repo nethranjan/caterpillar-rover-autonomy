@@ -86,9 +86,10 @@ class StateEstimatorNode(Node):
         self.declare_parameter("enable_stereo_vo", True)
         self.declare_parameter("enable_aruco", True)
         self.declare_parameter("auto_aruco_lock", True)
+        self.declare_parameter("enable_extended_real_beacons", False)
         self.declare_parameter("aruco_marker_size_m", 0.195)  # Black inner square of 25cm bordered board
         self.declare_parameter("aruco_0_x", 0.006)
-        self.declare_parameter("aruco_0_y", 2.00)
+        self.declare_parameter("aruco_0_y", 1.68)
         self.declare_parameter("aruco_0_yaw", 0.0)
 
         self.use_gt = bool(self.get_parameter("use_ground_truth").value)
@@ -109,9 +110,11 @@ class StateEstimatorNode(Node):
         self.enable_vo = bool(self.get_parameter("enable_stereo_vo").value)
         self.enable_aruco = bool(self.get_parameter("enable_aruco").value) and hasattr(cv2, "aruco")
         self.auto_aruco_lock = bool(self.get_parameter("auto_aruco_lock").value)
+        self.enable_extended_beacons = bool(self.get_parameter("enable_extended_real_beacons").value)
         self.aruco_size = float(self.get_parameter("aruco_marker_size_m").value)
 
         # Known Starting Zone ArUco markers (Page 12: strictly on Starting Zone West & North walls, <=60cm height)
+        # Optimized at z=0.52m (~22cm above sand, centered in downward-pitched OV9281 FOV)
         # id -> (world_x, world_y, normal_yaw)
         self.aruco_map: Dict[int, Tuple[float, float, float]] = {
             0: (
@@ -119,12 +122,21 @@ class StateEstimatorNode(Node):
                 float(self.get_parameter("aruco_0_y").value),
                 float(self.get_parameter("aruco_0_yaw").value),
             ),
-            1: (0.006, 2.85, 0.0),
-            2: (0.006, 3.70, 0.0),
-            3: (0.006, 4.50, 0.0),
-            4: (0.55, 4.994, -0.5 * math.pi),
-            5: (1.45, 4.994, -0.5 * math.pi),
+            1: (0.006, 2.55, 0.0),
+            2: (0.006, 3.55, 0.0),
+            3: (0.006, 4.45, 0.0),
+            4: (0.65, 4.994, -0.5 * math.pi),
+            5: (1.55, 4.994, -0.5 * math.pi),
         }
+        if self.enable_extended_beacons:
+            # Optional non-competition real-world test beacons covering corridor, East dig zone & West berm approach
+            self.aruco_map.update({
+                6: (2.60, 4.994, -0.5 * math.pi),
+                7: (5.00, 4.994, -0.5 * math.pi),
+                8: (8.994, 1.50, math.pi),
+                9: (8.994, 3.50, math.pi),
+                10: (0.006, 0.75, 0.0),
+            })
         self.aruco_locked = False
         self._aruco_candidates: deque = deque(maxlen=4)
 
@@ -413,8 +425,8 @@ class StateEstimatorNode(Node):
         # ArUco uses raw K/D; VO exclusively uses matching rectified image/depth.
         if self.use_gt or not self.enable_aruco or self.camera_cal_failed:
             return
-        # Starting Zone ArUco markers are strictly at x <= 2.0m; skip detection outside Starting/Construction zone.
-        if self.x > 2.8:
+        # Starting Zone ArUco markers are strictly at x <= 2.0m unless extended real-world beacons are enabled.
+        if (not self.enable_extended_beacons) and self.x > 2.8:
             return
         t = self._stamp_sec(msg.header.stamp)
         period = 0.60 if self.aruco_locked else 0.35

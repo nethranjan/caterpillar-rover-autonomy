@@ -879,9 +879,18 @@ class ScenarioTests(unittest.TestCase):
             did_init = True
         node = MissionStateMachineNode()
         try:
-            self.assertAlmostEqual(node.dig_duration_sec, 60.0)
+            self.assertAlmostEqual(node.dig_duration_sec, 30.0)
+            self.assertAlmostEqual(node.dump_duration_sec, 20.0)
             self.assertAlmostEqual(node.max_conveyor_tilt_deg, 45.0)
             self.assertEqual(node.conveyor_pos_pub.topic_name, '/conveyor/pos_cmd')
+
+            # Strict oval berm containment check (1.25m x 0.90m oval centered at berm_x, berm_y)
+            self.assertTrue(node._in_oval_berm(node.berm_x, node.berm_y))
+            self.assertFalse(node._in_oval_berm(node.berm_x + 0.64, node.berm_y))
+            self.assertFalse(node._in_oval_berm(node.berm_x, node.berm_y + 0.46))
+            hx, hy = node._hopper_xy(node.berm_x + 0.38, node.berm_y, 0.0)
+            self.assertAlmostEqual(hx, node.berm_x, places=5)
+            self.assertAlmostEqual(hy, node.berm_y, places=5)
 
             # Block direct East staging corridor (2.48, 0.75) -> (1.00, 0.75); node picks clear North/East-North pose
             cm = np.zeros((100, 180), dtype=np.int8)
@@ -889,9 +898,11 @@ class ScenarioTests(unittest.TestCase):
             node.costmap_np = cm
             node.costmap_res = 0.05
             node.rover_xy = (2.8, 1.8)
-            stage_xy, _, _ = node._compute_dump_approach()
+            stage_xy, dump_yaw, stop_xy = node._compute_dump_approach()
             self.assertTrue(stage_xy[0] > 2.08 or stage_xy[1] > 1.58)
             self.assertTrue(node._line_clear_in_costmap(stage_xy, (node.berm_x, node.berm_y)))
+            shx, shy = node._hopper_xy(stop_xy[0], stop_xy[1], dump_yaw)
+            self.assertTrue(node._in_oval_berm(shx, shy), (shx, shy))
 
             # Verify blocked dig waypoint skipped and final 12s biases south-most open strip
             dig_cm = np.zeros((100, 180), dtype=np.int8)

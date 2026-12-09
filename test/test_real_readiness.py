@@ -86,6 +86,38 @@ class RealReadinessTests(unittest.TestCase):
         self.assertEqual(obj.cmd_vx, 0.)
         self.assertFalse(obj.dump_open)
 
+    def test_aruco_beacon_modes_competition_vs_real_world(self):
+        import rclpy
+        from state_estimator import StateEstimatorNode
+        did_init = False
+        if not rclpy.ok():
+            rclpy.init()
+            did_init = True
+        try:
+            n_comp = StateEstimatorNode()
+            try:
+                self.assertFalse(n_comp.enable_extended_beacons)
+                self.assertEqual(sorted(n_comp.aruco_map.keys()), [0, 1, 2, 3, 4, 5])
+                for mid, (mx, my, _) in n_comp.aruco_map.items():
+                    self.assertLessEqual(mx, 2.0, f'marker {mid} x={mx} outside Starting Zone')
+                    self.assertGreaterEqual(my, 1.5, f'marker {mid} y={my} outside Starting Zone')
+            finally:
+                n_comp.destroy_node()
+
+            rclpy.shutdown()
+            did_init = False
+            rclpy.init(args=['--ros-args', '-p', 'enable_extended_real_beacons:=true'])
+            did_init = True
+            n_ext = StateEstimatorNode()
+            try:
+                self.assertTrue(n_ext.enable_extended_beacons)
+                self.assertEqual(sorted(n_ext.aruco_map.keys()), list(range(11)))
+            finally:
+                n_ext.destroy_node()
+        finally:
+            if did_init and rclpy.ok():
+                rclpy.shutdown()
+
 
 if __name__ == '__main__':
     unittest.main()

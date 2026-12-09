@@ -37,6 +37,7 @@ def generate_launch_description():
     berm_rel_y = LaunchConfiguration("berm_rel_y")
     deadline_sec = LaunchConfiguration("deadline_sec")
     dig_duration_sec = LaunchConfiguration("dig_duration_sec")
+    dump_duration_sec = LaunchConfiguration("dump_duration_sec")
     max_cycles = LaunchConfiguration("max_cycles")
     scan_for_aruco_lock = LaunchConfiguration("scan_for_aruco_lock")
     enable_rtabmap = LaunchConfiguration("enable_rtabmap")
@@ -163,6 +164,7 @@ def generate_launch_description():
             "berm_rel_y_m": berm_rel_y,
             "deadline_sec": deadline_sec,
             "dig_duration_sec": dig_duration_sec,
+            "dump_duration_sec": dump_duration_sec,
             "max_cycles": max_cycles,
             "scan_for_aruco_lock": scan_for_aruco_lock,
             "enable_route_memory": enable_route_memory,
@@ -196,7 +198,8 @@ def generate_launch_description():
             DeclareLaunchArgument("berm_rel_x", default_value="1.00"),
             DeclareLaunchArgument("berm_rel_y", default_value="4.25"),
             DeclareLaunchArgument("deadline_sec", default_value="600.0"),
-            DeclareLaunchArgument("dig_duration_sec", default_value="60.0"),
+            DeclareLaunchArgument("dig_duration_sec", default_value="30.0"),
+            DeclareLaunchArgument("dump_duration_sec", default_value="20.0"),
             DeclareLaunchArgument("max_cycles", default_value="2"),
             DeclareLaunchArgument("scan_for_aruco_lock", default_value="false"),
             DeclareLaunchArgument("enable_route_memory", default_value="true"),

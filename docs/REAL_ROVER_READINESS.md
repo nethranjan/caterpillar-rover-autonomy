@@ -296,10 +296,24 @@ The sim uses rigid ground, cylindrical wheels, and no soil forces
 | Crater inflation | 0.60 m (+1.05 m danger halo) | verify ToF/IR sees real crater edges |
 | Loaded cruise | 0.56 m/s | start lower; measure slip via `/localization/slip_ratio` |
 | Friction scale | 0.65 stress | use measured wheel-sand slip, not the sim factor |
-| Dig duration | 60 s | measure actual conveyor throughput; sim yield is `estimated_*` only |
+| Dig / Dump duration | 30 s dig / 20 s oval berm dump | measure actual conveyor throughput; sim yield is `estimated_*` only; hopper strictly aligned inside `1.25 x 0.90 m` oval |
 
 Record results in `logs/` and update `ALGORITHMS.md` limits — the README's claim
 that "no actual speed improvement has been measured in Gazebo" still applies.
+
+---
+
+## Real-World ArUco Marker & Beacon Placement (`DICT_4X4_50`, 25 x 25 cm, `z = 0.52 m` center / 22 cm above sand)
+
+- **Camera geometry**: Both `ov9281_left` and `ov9281_right` mount at `z = 0.255 m` above `base_footprint` (`0.555 m` above sand), pitched `8.0 deg` (`0.14 rad`) down (`HFOV = 100.3 deg`). Mounting `25 x 25 cm` markers (`0.195 m` inner black square) at **`0.22 m` center height above ground** keeps them clear of boulders/berm mounds while staying centered in view from `0.6 m` to `4.0 m`.
+- **Competition mode (`enable_extended_real_beacons: false`, default in `sim.launch.py`)**: IDs `0..5` strictly on Starting Zone West & North walls:
+  - West wall (`x = 0.006`, normal `+x` `0 rad`): **ID 0** `y = 1.68 m`, **ID 1** `y = 2.55 m`, **ID 2** `y = 3.55 m`, **ID 3** `y = 4.45 m`.
+  - North wall (`y = 4.994`, normal `-y` `-pi/2`): **ID 4** `x = 0.65 m`, **ID 5** `x = 1.55 m`.
+- **Real-world field test mode (`enable_extended_real_beacons: true`, default in `real_rover.launch.py`)**: Adds IDs `6..10` for full-arena relocalization (`models/caterpillar_arena/materials/textures/aruco_marker_0..10.png`):
+  - **ID 6** `(2.60, 4.994, -pi/2)`: Obstacle Zone North threshold.
+  - **ID 7** `(5.00, 4.994, -pi/2)`: Mid-Arena North wall (drift reset crossing boulder field).
+  - **ID 8** `(8.994, 1.50, pi)` & **ID 9** `(8.994, 3.50, pi)`: East Excavation wall facing West (directly ahead on outbound dig legs).
+  - **ID 10** `(0.006, 0.75, 0.0)`: West Construction wall inline with oval berm center (`y = 0.75 m`) for final return lock before `PRE_ENTRY_ALIGN`.
 
 ---
 

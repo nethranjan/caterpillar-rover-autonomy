@@ -521,9 +521,9 @@ def generate_wood_and_prop_textures(tex_dir: str) -> None:
         dh.polygon([(x0, 256), (x0 + 32, 256), (x0 + 288, 0), (x0 + 256, 0)], fill=(28, 30, 34))
     hz.save(os.path.join(tex_dir, "hazard_yellow.png"))
 
-    # 25cm x 25cm ArUco DICT_4X4_50 navigation marker boards (IDs 0..5, Starting Zone perimeter walls only)
-    # Valid 4x4 bit pattern surrounded by 1-cell black border + white quiet zone (1 tag per marker per Page 12)
-    for marker_id in range(6):
+    # 25cm x 25cm ArUco DICT_4X4_50 navigation marker boards (IDs 0..5 Starting Zone walls; 6..10 optional real-world beacons)
+    # Valid 4x4 bit pattern surrounded by 1-cell black border + white quiet zone
+    for marker_id in range(11):
         out_name = f"aruco_marker_{marker_id}.png"
         try:
             import cv2

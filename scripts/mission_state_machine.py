@@ -51,9 +51,9 @@ class MissionStateMachineNode(Node):
         self.declare_parameter("berm_rel_y_m", 4.25)
         self.declare_parameter("deadline_sec", 600.0)
         self.declare_parameter("max_cycles", 2)
-        self.declare_parameter("dig_duration_sec", 60.0)
+        self.declare_parameter("dig_duration_sec", 30.0)
         self.declare_parameter("max_conveyor_tilt_deg", 45.0)
-        self.declare_parameter("dump_duration_sec", 15.0)
+        self.declare_parameter("dump_duration_sec", 20.0)
         self.declare_parameter("berm_align_tol_m", 0.12)
         self.declare_parameter("scan_for_aruco_lock", False)
         self.declare_parameter("enable_route_memory", True)
@@ -371,13 +371,35 @@ class MissionStateMachineNode(Node):
     def _line_clear_in_costmap(self, p0: Tuple[float, float], p1: Tuple[float, float]) -> bool:
         return self._line_max_cost(p0, p1) < 95
 
+    @staticmethod
+    def _hopper_xy(rx: float, ry: float, yaw: float) -> Tuple[float, float]:
+        """World (x, y) of the rear hopper chute (0.38 m behind base_footprint)."""
+        return (rx - 0.38 * math.cos(yaw), ry - 0.38 * math.sin(yaw))
+
+    def _in_oval_berm(self, x: float, y: float, margin_m: float = 0.04) -> bool:
+        """True iff (x, y) lies strictly inside the 1.25 m x 0.90 m target oval berm."""
+        ax = max(0.10, 0.625 - float(margin_m))
+        by = max(0.10, 0.45 - float(margin_m))
+        return (((x - self.berm_x) / ax) ** 2 + ((y - self.berm_y) / by) ** 2) <= 1.0
+
+    def _clamp_to_oval_deposit(self, x: float, y: float) -> Tuple[float, float]:
+        """Clamp target deposit coordinate within inner ellipse (0.40 m x 0.28 m) of the oval berm."""
+        dx = x - self.berm_x
+        dy = y - self.berm_y
+        ell = math.hypot(dx / 0.40, dy / 0.28)
+        if ell > 1.0:
+            dx /= ell
+            dy /= ell
+        return (self.berm_x + dx, self.berm_y + dy)
+
     def _compute_dump_approach(self) -> Tuple[Tuple[float, float], float, Tuple[float, float]]:
         """Score exterior staging candidates outside the Construction Zone by corridor clearance & approach cost."""
         rx, ry = self.rover_xy
         if self.berm_pattern_enabled:
-            berm = (float(self._berm_deposit_xy[0]), float(self._berm_deposit_xy[1]))
+            raw_bx, raw_by = float(self._berm_deposit_xy[0]), float(self._berm_deposit_xy[1])
         else:
-            berm = (self.berm_x, self.berm_y)
+            raw_bx, raw_by = self.berm_x, self.berm_y
+        berm = self._clamp_to_oval_deposit(raw_bx, raw_by)
         bx, by = berm
         raw_candidates = [
             (2.38, min(1.32, max(0.62, by)), 0.0),
@@ -411,6 +433,11 @@ class MissionStateMachineNode(Node):
         dump_yaw = math.atan2(best_stage[1] - by, best_stage[0] - bx)
         stop_x = max(0.70, min(1.82, bx + 0.38 * math.cos(dump_yaw)))
         stop_y = max(0.62, min(1.38, by + 0.38 * math.sin(dump_yaw)))
+        hx, hy = self._hopper_xy(stop_x, stop_y, dump_yaw)
+        if not self._in_oval_berm(hx, hy, margin_m=0.06):
+            # Re-center stop pose so rear hopper lands strictly inside the 1.25m x 0.90m oval
+            stop_x = max(0.70, min(1.82, self.berm_x + 0.38 * math.cos(dump_yaw)))
+            stop_y = max(0.62, min(1.38, self.berm_y + 0.38 * math.sin(dump_yaw)))
         return best_stage, dump_yaw, (stop_x, stop_y)
 
     def _select_next_dig_wp(self, dig_wps: list, cur_idx: int, rx: float, ry: float, rem_dig_s: float) -> int:
@@ -910,34 +937,53 @@ class MissionStateMachineNode(Node):
             dump_yaw = self._dump_yaw
             self._send_command(dx_stop, dy_stop, min(self.max_speed, 0.32), "BERM_REVERSE_ALIGN", 0.0, False, 0.0, goal_yaw=dump_yaw)
             dist_to_stop = math.hypot(dx_stop - rx, dy_stop - ry)
+            hx, hy = self._hopper_xy(rx, ry, self.rover_yaw)
+            hopper_in_oval = self._in_oval_berm(hx, hy, margin_m=0.03)
             if dist_to_stop < self._rev_best_dist - 0.06:
                 self._rev_best_dist = dist_to_stop
                 self._rev_progress_s = now_s
-            in_zone = (rx <= 2.00 and ry <= 1.50)
             rev_stalled = (now_s - self._rev_progress_s) >= 4.5 and dist_to_stop > 0.35
-            if dist_to_stop <= self.berm_align_tol_m or (state_elapsed >= 3.5 and in_zone and dist_to_stop <= 0.24) or (state_elapsed >= 6.0 and in_zone and dist_to_stop <= 0.45):
+            if hopper_in_oval and (
+                dist_to_stop <= self.berm_align_tol_m
+                or (state_elapsed >= 3.5 and dist_to_stop <= 0.24)
+                or (state_elapsed >= 6.0 and dist_to_stop <= 0.42)
+            ):
                 self._transition("DUMP_IN_OVAL_BERM", now_ns)
             elif state_elapsed >= 8.5 or rev_stalled:
-                self.get_logger().warn("Reverse berm entry blocked/stalled; switching to direct berm alignment.")
+                self.get_logger().warn(
+                    f"Reverse berm entry blocked/outside oval (hopper=({hx:.2f},{hy:.2f})); switching to forward oval alignment."
+                )
                 self._transition("ALIGN_OVAL_BERM", now_ns)
 
         elif self.state == "ALIGN_OVAL_BERM":
-            # Direct alignment fallback toward selected oval berm deposit point
-            bx_t, by_t = self._berm_deposit_xy if self.berm_pattern_enabled else (self.berm_x, self.berm_y)
-            self._send_command(bx_t, by_t, min(self.max_speed, 0.24), "BERM_ALIGN", 0.0, False, 0.0)
-            dist_to_target = math.hypot(bx_t - rx, by_t - ry)
-            dist_to_center = math.hypot(self.berm_x - rx, self.berm_y - ry)
-            in_zone = (rx <= 2.05 and ry <= 1.55)
-            if (
-                dist_to_target <= self.berm_align_tol_m
-                or (state_elapsed >= 3.5 and dist_to_target <= 0.30)
-                or (state_elapsed >= 8.0 and in_zone and dist_to_target <= 0.48)
-                or (state_elapsed >= 16.0 and rx <= 2.15 and ry <= 1.65 and dist_to_center <= 0.65)
+            # Forward fallback that drives rover center past deposit point so rear hopper lands strictly inside oval
+            raw_b = self._berm_deposit_xy if self.berm_pattern_enabled else (self.berm_x, self.berm_y)
+            bx_t, by_t = self._clamp_to_oval_deposit(float(raw_b[0]), float(raw_b[1]))
+            d_berm = math.hypot(bx_t - rx, by_t - ry)
+            app_yaw = math.atan2(by_t - ry, bx_t - rx) if d_berm > 0.20 else self.rover_yaw
+            tx = max(0.68, min(1.82, bx_t + 0.38 * math.cos(app_yaw)))
+            ty = max(0.60, min(1.38, by_t + 0.38 * math.sin(app_yaw)))
+            self._send_command(tx, ty, min(self.max_speed, 0.24), "BERM_ALIGN", 0.0, False, 0.0)
+            hx, hy = self._hopper_xy(rx, ry, self.rover_yaw)
+            hopper_in_oval = self._in_oval_berm(hx, hy, margin_m=0.03)
+            dist_to_target = math.hypot(tx - rx, ty - ry)
+            if hopper_in_oval and (
+                dist_to_target <= max(self.berm_align_tol_m, 0.16)
+                or state_elapsed >= 4.0
             ):
+                self._dump_stop_xy = (rx, ry)
+                self._dump_yaw = self.rover_yaw
+                self.pre_entry_aligned = True
                 self._transition("DUMP_IN_OVAL_BERM", now_ns)
+            elif state_elapsed >= 16.0 and not hopper_in_oval:
+                # Last resort: pull directly across berm center so hopper crosses inside the oval
+                cx_pull = max(0.68, min(1.60, self.berm_x - 0.36 * math.cos(self.rover_yaw)))
+                cy_pull = max(0.60, min(1.25, self.berm_y - 0.36 * math.sin(self.rover_yaw)))
+                self._send_command(cx_pull, cy_pull, min(self.max_speed, 0.22), "BERM_ALIGN", 0.0, False, 0.0)
 
         elif self.state == "DUMP_IN_OVAL_BERM":
-            # Stationary over the selected berm deposit point, pouring completely.
+            # Stationary over the selected berm deposit point, pouring strictly inside the 1.25m x 0.90m oval.
+            hx, hy = self._hopper_xy(rx, ry, self.rover_yaw)
             dx_stop, dy_stop = (
                 self._dump_stop_xy if self.pre_entry_aligned
                 else (self._berm_deposit_xy if self.berm_pattern_enabled else (self.berm_x, self.berm_y))
@@ -949,11 +995,12 @@ class MissionStateMachineNode(Node):
                 cycle_kg = round(hopper_kg * max(0.0, self.hopper_fill_pct / 100.0), 1)
                 self.total_sand_kg += cycle_kg
                 self.hopper_fill_pct = 0.0
+                in_oval = self._in_oval_berm(hx, hy, margin_m=0.0)
                 self.get_logger().info(
                     f"[MCJ CALLOUT] Completed Cycle {self.cycle} full-power {self.dump_duration_sec:.1f}s dump "
                     f"(~{cycle_kg:.1f}kg, total={self.total_sand_kg:.1f}kg, trench={self.trench_len_m:.2f}m) "
-                    f"at berm deposit ({self._berm_deposit_xy[0]:.2f}, {self._berm_deposit_xy[1]:.2f}) "
-                    f"at t={total_elapsed:.1f}s (deposits={self.berm_deposits})"
+                    f"at hopper=({hx:.2f}, {hy:.2f}) target=({self._berm_deposit_xy[0]:.2f}, {self._berm_deposit_xy[1]:.2f}) "
+                    f"inside_oval={in_oval} at t={total_elapsed:.1f}s (deposits={self.berm_deposits})"
                 )
                 more_cycles = (self.max_cycles == 0) or (self.cycle < self.max_cycles)
                 enough_time = (self.deadline_sec - total_elapsed) > (self.dig_duration_sec + 35.0)
@@ -1024,8 +1071,8 @@ class MissionStateMachineNode(Node):
             pile.pose.position.x = self.berm_x
             pile.pose.position.y = self.berm_y
             pile.pose.position.z = 0.30
-            pile.scale.x = 0.75 + 0.15 * self.berm_deposits
-            pile.scale.y = 0.55 + 0.12 * self.berm_deposits
+            pile.scale.x = min(1.18, 0.72 + 0.14 * self.berm_deposits)
+            pile.scale.y = min(0.84, 0.52 + 0.10 * self.berm_deposits)
             pile.scale.z = 0.16 * self.berm_deposits
             pile.color.r, pile.color.g, pile.color.b, pile.color.a = (0.85, 0.70, 0.45, 0.95)
             ma.markers.append(pile)
