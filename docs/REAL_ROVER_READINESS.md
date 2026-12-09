@@ -235,19 +235,20 @@ logged in `logs/` during a 60 s idle run.
 
 ## Phase 5 — Actuators (conveyor, hopper, hinge)
 
-Firmware defaults disable these on purpose. Configure only from measured hardware:
+Conveyor and excavator hinge servo are mapped to the physical Arduino Mega 2560 pins:
 
 | Feature | Firmware define | Notes |
 |---|---|---|
-| Hinge servo | `HINGE_SERVO_PIN`, `HINGE_RAISED_US`, `HINGE_LOWERED_US` (`:54-56`) | Measure travel; `-1` disables |
-| Conveyor | motor/PWM pin block | must not fight the drive PWM timers |
-| Hopper | solenoid/actuator pin | verify fail-safe default = closed |
+| M1..M4 Drive | `10/11/22`, `6/7/23`, `8/9/24`, `45/44/46` | `M1/M2` normal, `M3/M4` inverted; verify with wheels raised |
+| Hinge servo (RKI-1248) | `SERVO_PIN 5` via Timer3 `OC3A` | External 6–8.4 V + common GND; avoids `<Servo.h>` Timer5 conflict on pins 44/45 |
+| Conveyor BTS7960 | `12` (RPWM), `13` (LPWM=LOW), `31` (EN) | `CONVEYOR_SPEED = 80`; forward-only |
+| Direct teleop protocol | `D,left,right,servo,conveyor\n` @ 19200 baud | 350 ms failsafe stops drive + conveyor, holds servo |
+| Hopper dump | `HOPPER_DUMP_CONFIGURED = 0` | Emits `ERR,HOPPER_DUMP_UNCONFIGURED` until dump actuator is wired |
 
-Then re-run a **bench** dig/dump with the rover on blocks and confirm the FSM's
-`ERR,EXCAVATION_IO_UNCONFIGURED` disappears only when the hardware truly responds.
-
-Also add `config/encoder_nav_params.yaml` to `real_rover.launch.py` so planning
-speeds/slip match the calibrated chassis.
+Run `ares_gamepad_teleop.py --calibrate` to verify Cosmic Byte Ares button/axis indices
+(Xbox vs PS4 mode) and test with wheels raised before ground runs. If Windows reports
+`PermissionError(13, 'Access is denied.')` on `COM9`, close Arduino IDE Serial Monitor,
+VS Code Serial Monitor, or any stray Python process holding `COM9` (or reboot Windows).
 
 ---
 
@@ -291,8 +292,8 @@ The sim uses rigid ground, cylindrical wheels, and no soil forces
 
 | Parameter | Sim value | Action on real sand |
 |---|---|---|
-| Rock inflation | 0.48 m | verify no contact with wheels; widen if scuffing |
-| Crater inflation | 0.56 m | verify ToF/IR sees real crater edges |
+| Rock inflation | 0.45 m | verify no contact with wheels; widen if scuffing |
+| Crater inflation | 0.60 m (+1.05 m danger halo) | verify ToF/IR sees real crater edges |
 | Loaded cruise | 0.56 m/s | start lower; measure slip via `/localization/slip_ratio` |
 | Friction scale | 0.65 stress | use measured wheel-sand slip, not the sim factor |
 | Dig duration | 60 s | measure actual conveyor throughput; sim yield is `estimated_*` only |

@@ -77,14 +77,14 @@ class ObstacleGapMapperNode(Node):
         # Inflation is minimum rover-center clearance from an occupied cell. Keep a
         # clear safety bubble so the rover never brushes a rock even when the path
         # is greedy; the soft ESDF cost below pushes it toward the corridor centre.
-        self.declare_parameter("rock_inflation_m", 0.45)
-        self.declare_parameter("crater_inflation_m", 0.60)
+        self.declare_parameter("rock_inflation_m", 0.44)
+        self.declare_parameter("crater_inflation_m", 0.50)
         # Extra repulsion ring beyond the hard crater inflation. Anything still
         # unobserved inside this ring is published as lethal so a crater cannot be
         # approached from its far, unseen side.
-        self.declare_parameter("crater_danger_m", 1.05)
+        self.declare_parameter("crater_danger_m", 0.85)
         self.crater_danger_m = float(self.get_parameter("crater_danger_m").value)
-        self.declare_parameter("wall_margin_m", 0.15)
+        self.declare_parameter("wall_margin_m", 0.35)
         # Stereo depth noise grows with range^2. A 6.5 cm threshold turns the
         # far ground edge into a ring of phantom obstacles, so obstacles must
         # stand at least 10 cm proud of the sand here (real boulders are
@@ -92,30 +92,37 @@ class ObstacleGapMapperNode(Node):
         self.declare_parameter("camera_obstacle_min_height_m", 0.10)
         # Likewise a crater must be clearly deeper than the depth noise floor
         # before the camera is allowed to latch it as a hazard.
-        self.declare_parameter("camera_crater_min_depth_m", 0.055)
+        self.declare_parameter("camera_crater_min_depth_m", 0.045)
         self.camera_obs_h = float(self.get_parameter("camera_obstacle_min_height_m").value)
         self.camera_crater_d = float(self.get_parameter("camera_crater_min_depth_m").value)
         # Map-level crater confirmation. A single frame fits a plane to the whole
         # view, so a broad shallow bowl is partially absorbed; instead each frame
         # votes where its own plane says "below sand", and a latch needs several
         # independent votes plus a compact, round component.
-        self.declare_parameter("crater_min_cells", 16)
-        # A real crater is ~0.5 m across (~80 cells). Reject much larger
+        self.declare_parameter("crater_min_cells", 9)
+        # A real crater is ~0.44-0.50 m across. Reject much larger
         # "depressions" (e.g. a range-dependent negative bias band) so they cannot
         # weld a huge lethal halo into the map.
         self.declare_parameter("crater_max_cells", 220)
-        # A real competition crater is 0.44-0.50 m across and roughly round. An
-        # elongated band is range-dependent depth bias, not a bowl.
-        self.declare_parameter("crater_min_extent_m", 0.20)
+        # A real competition crater is 0.44-0.50 m across (core below -4.2 cm is
+        # ~0.24 m across) and roughly round. An elongated band is depth bias.
+        self.declare_parameter("crater_min_extent_m", 0.15)
         self.declare_parameter("crater_max_extent_m", 0.90)
         self.declare_parameter("crater_max_aspect", 2.50)
         self.declare_parameter("crater_min_fill", 0.30)
         # A crater latch must be re-confirmed by fresh depth, and old latches
         # expire. Without a TTL, noisy frames accumulate false craters for the
-        # whole run and their 0.6 m halos eventually seal the entire arena.
-        self.declare_parameter("crater_latch_ttl_s", 15.0)
-        self.declare_parameter("crater_hits_min", 6)
-        self.declare_parameter("crater_support_min", 8)
+        # whole run and their halos eventually seal the arena. The hold must be
+        # longer than the time the rover spends away from a crater: a 15 s TTL
+        # forgot a real crater during the return leg, so the rover drove back
+        # over it. A false positive is still bounded by the same clock.
+        self.declare_parameter("crater_latch_ttl_s", 120.0)
+        # Evidence that keeps coming back is retained past the TTL. A few noisy
+        # frames cannot reach this many votes because the compact-bowl gates
+        # must pass first.
+        self.declare_parameter("crater_persist_hits", 30)
+        self.declare_parameter("crater_hits_min", 4)
+        self.declare_parameter("crater_support_min", 5)
         self.crater_min_cells = int(self.get_parameter("crater_min_cells").value)
         self.crater_max_cells = int(self.get_parameter("crater_max_cells").value)
         self.crater_min_extent_m = float(self.get_parameter("crater_min_extent_m").value)
@@ -123,6 +130,7 @@ class ObstacleGapMapperNode(Node):
         self.crater_max_aspect = float(self.get_parameter("crater_max_aspect").value)
         self.crater_min_fill = float(self.get_parameter("crater_min_fill").value)
         self.crater_latch_ttl_s = float(self.get_parameter("crater_latch_ttl_s").value)
+        self.crater_persist_hits = int(self.get_parameter("crater_persist_hits").value)
         self.crater_hits_min = int(self.get_parameter("crater_hits_min").value)
         self.crater_support_min = int(self.get_parameter("crater_support_min").value)
         self.declare_parameter("exclude_competition_crater_zones", True)
@@ -158,6 +166,8 @@ class ObstacleGapMapperNode(Node):
         self.ema_z = np.zeros((self.ny, self.nx), dtype=np.float32)
         self.hit_count = np.zeros((self.ny, self.nx), dtype=np.int32)
         self.crater_hits = np.zeros((self.ny, self.nx), dtype=np.int32)
+        # Lifetime vote count, never decayed: strong evidence survives the TTL.
+        self.crater_total_hits = np.zeros((self.ny, self.nx), dtype=np.int32)
         self.crater_latched = np.zeros((self.ny, self.nx), dtype=bool)
         self.crater_last_s = np.full((self.ny, self.nx), -100.0, dtype=np.float32)
         self.observed = np.zeros((self.ny, self.nx), dtype=bool)
@@ -350,6 +360,9 @@ class ObstacleGapMapperNode(Node):
             ix, iy = int(wx / self.RES_M), int(wy / self.RES_M)
             if 0 <= ix < self.nx and 0 <= iy < self.ny:
                 self.crater_hits[iy, ix] += 1
+                total_hits = getattr(self, "crater_total_hits", None)
+                if total_hits is not None:
+                    total_hits[iy, ix] += 1
                 # Temporal support across a 3x3 neighbourhood: a moving rover shifts
                 # the ground intersection by a few centimetres per frame, so requiring
                 # two hits in the *same* cell could never latch a real crater.
@@ -660,6 +673,9 @@ class ObstacleGapMapperNode(Node):
             u_c = np.unique(iy_c * self.nx + ix_c)
             uy_c, ux_c = np.divmod(u_c, self.nx)
             crater_hits[uy_c, ux_c] += 1
+            crater_total = getattr(self, "crater_total_hits", None)
+            if crater_total is not None:
+                crater_total[uy_c, ux_c] += 1
             crater_last_s = getattr(self, "crater_last_s", None)
             if crater_last_s is not None:
                 crater_last_s[uy_c, ux_c] = now_s
@@ -820,7 +836,9 @@ class ObstacleGapMapperNode(Node):
         * spatial support in a 5x5 window,
         * a compact, round connected component (a long band is depth bias),
         * a time-to-live, because latches are otherwise permanent and false
-          positives accumulate until their halos seal the arena.
+          positives accumulate until their halos seal the arena. The hold is
+          long enough to survive a return leg, and a cell with strong lifetime
+          support keeps its latch to the end of the mission.
         """
         crater_latched = getattr(self, "crater_latched", None)
         crater_hits = getattr(self, "crater_hits", None)
@@ -829,17 +847,27 @@ class ObstacleGapMapperNode(Node):
             return
         clock_fn = getattr(self, "get_clock", None)
         now_s = clock_fn().now().nanoseconds * 1e-9 if clock_fn is not None else 0.0
-        ttl = float(getattr(self, "crater_latch_ttl_s", 15.0))
+        ttl = float(getattr(self, "crater_latch_ttl_s", 120.0))
         hits_min = int(getattr(self, "crater_hits_min", 6))
         support_min = int(getattr(self, "crater_support_min", 8))
         res = self.RES_M
 
+        # Very strong evidence is retained with no expiry. The vote counter is
+        # never decayed, while the compact-bowl gates still gate `fresh`, so a
+        # one-frame depth artefact cannot become permanent.
+        total = getattr(self, "crater_total_hits", None)
+        persist = (
+            total >= int(getattr(self, "crater_persist_hits", 30))
+            if total is not None
+            else np.zeros_like(crater_latched)
+        )
+
         stale = (now_s - crater_last) > ttl
         if np.any(stale):
             crater_hits[stale] = 0
-        cand = (crater_hits >= hits_min) & (self.ema_z < -0.060)
+        cand = (crater_hits >= hits_min) & (self.ema_z < -0.042)
         if not np.any(cand):
-            crater_latched &= ~stale
+            crater_latched &= ~(stale & ~persist)
             return
         if getattr(self, "exclude_competition_crater_zones", True):
             cand[:, :int(round(2.10 / res))] = False
@@ -879,7 +907,8 @@ class ObstacleGapMapperNode(Node):
                 fresh = keep[labels]
         # Keep a latch for its TTL so a crater seen just before the rover turns
         # away does not blink out, but let every expired false positive die.
-        recent = (~stale) & crater_latched
+        # Permanently-voted craters survive the TTL.
+        recent = crater_latched & (~stale | persist)
         crater_latched[:] = fresh | recent
 
     def _rover_footprint_mask(self) -> Optional[np.ndarray]:
@@ -992,8 +1021,9 @@ class ObstacleGapMapperNode(Node):
         need_terrain = getattr(self.terrain_pub, "get_subscription_count", lambda: 1)() > 0
         observed = self.observed
         if np.any(observed):
-            gx = cv2.Sobel(self.ema_z, cv2.CV_32F, 1, 0, ksize=3) / (8.0 * self.RES_M)
-            gy = cv2.Sobel(self.ema_z, cv2.CV_32F, 0, 1, ksize=3) / (8.0 * self.RES_M)
+            ema_smooth = cv2.GaussianBlur(self.ema_z, (3, 3), 0.8)
+            gx = cv2.Sobel(ema_smooth, cv2.CV_32F, 1, 0, ksize=3) / (8.0 * self.RES_M)
+            gy = cv2.Sobel(ema_smooth, cv2.CV_32F, 0, 1, ksize=3) / (8.0 * self.RES_M)
             slope_mag = np.maximum(np.hypot(gx, gy), self.plane_slope)
             trav_penalty = np.where(
                 observed,

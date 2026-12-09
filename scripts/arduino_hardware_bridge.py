@@ -35,6 +35,45 @@ except ImportError:
     serial = None
 
 
+def twist_to_d_packet(
+    vx: float,
+    wz: float,
+    conveyor_duty: float = 0.0,
+    conveyor_angle: float = 0.0,
+    max_speed: float = 0.62,
+    track_width: float = 0.570,
+    servo_raised_deg: int = 90,
+    servo_lowered_deg: int = 135,
+    servo_min: int = 0,
+    servo_max: int = 180,
+    conveyor_speed_pwm: int = 80,
+    conveyor_max_pwm: int = 160,
+) -> str:
+    """Convert ROS twist + conveyor/hinge commands into ``D,left,right,servo,conveyor``."""
+    v_scale = max(0.05, float(max_speed))
+    half_w = 0.5 * float(track_width)
+    left_norm = (float(vx) - float(wz) * half_w) / v_scale
+    right_norm = (float(vx) + float(wz) * half_w) / v_scale
+    peak = max(1.0, abs(left_norm), abs(right_norm))
+    left_pwm = int(round((left_norm / peak) * 255.0))
+    right_pwm = int(round((right_norm / peak) * 255.0))
+    left_pwm = max(-255, min(255, left_pwm))
+    right_pwm = max(-255, min(255, right_pwm))
+
+    h_pos = max(0.0, min(1.0, float(conveyor_angle)))
+    srv_deg = int(round(servo_raised_deg + h_pos * (servo_lowered_deg - servo_raised_deg)))
+    srv_deg = max(int(servo_min), min(int(servo_max), srv_deg))
+
+    duty = max(0.0, min(1.0, float(conveyor_duty)))
+    if duty <= 0.02:
+        conv_val = 0
+    elif duty >= 0.98:
+        conv_val = int(conveyor_speed_pwm) if conveyor_speed_pwm > 1 else 1
+    else:
+        conv_val = max(int(conveyor_speed_pwm), int(round(duty * float(conveyor_max_pwm))))
+    return f"D,{left_pwm},{right_pwm},{srv_deg},{conv_val}\n"
+
+
 class ArduinoHardwareBridgeNode(Node):
     """Serial ROS 2 bridge for Arduino Mega + BTS7960B + Rhino IG32 + Sharp IR + IMU."""
 
@@ -42,18 +81,30 @@ class ArduinoHardwareBridgeNode(Node):
         super().__init__("arduino_hardware_bridge")
 
         self.declare_parameter("serial_port", "/dev/ttyACM0")
-        self.declare_parameter("baud_rate", 115200)
-        self.declare_parameter("cmd_timeout_s", 0.50)
+        self.declare_parameter("baud_rate", 19200)
+        self.declare_parameter("protocol_mode", "ros_cmd")  # "ros_cmd" or "direct_d"
+        self.declare_parameter("cmd_timeout_s", 0.35)
         self.declare_parameter("serial_timeout_s", 0.60)
         self.declare_parameter("publish_odom", True)
         self.declare_parameter("publish_legacy_sensors", True)
+        self.declare_parameter("max_linear_speed", 0.62)
+        self.declare_parameter("track_width_m", 0.570)
+        self.declare_parameter("servo_raised_deg", 90)
+        self.declare_parameter("servo_lowered_deg", 135)
+        self.declare_parameter("conveyor_speed_pwm", 80)
 
         self.port_name = str(self.get_parameter("serial_port").value)
         self.baud = int(self.get_parameter("baud_rate").value)
+        self.protocol_mode = str(self.get_parameter("protocol_mode").value).strip().lower()
         self.cmd_timeout = float(self.get_parameter("cmd_timeout_s").value)
         self.serial_timeout = float(self.get_parameter("serial_timeout_s").value)
         self.publish_odom = bool(self.get_parameter("publish_odom").value)
         self.publish_legacy_sensors = bool(self.get_parameter("publish_legacy_sensors").value)
+        self.max_linear_speed = float(self.get_parameter("max_linear_speed").value)
+        self.track_width_m = float(self.get_parameter("track_width_m").value)
+        self.servo_raised_deg = int(self.get_parameter("servo_raised_deg").value)
+        self.servo_lowered_deg = int(self.get_parameter("servo_lowered_deg").value)
+        self.conveyor_speed_pwm = int(self.get_parameter("conveyor_speed_pwm").value)
 
         self.ser: Optional["serial.Serial"] = None
         if serial is not None:
@@ -222,11 +273,27 @@ class ArduinoHardwareBridgeNode(Node):
                 )
 
         if cmd_stale or not serial_healthy or self.hardware_fault:
-            pkt = "CMD,0.000,0.000,0.00,0,0.00\n"
+            if getattr(self, "protocol_mode", "ros_cmd") == "direct_d":
+                pkt = twist_to_d_packet(
+                    0.0, 0.0, 0.0, self.conveyor_angle,
+                    servo_raised_deg=getattr(self, "servo_raised_deg", 90),
+                    servo_lowered_deg=getattr(self, "servo_lowered_deg", 135),
+                )
+            else:
+                pkt = "CMD,0.000,0.000,0.00,0,0.00\n"
         elif self.active_cmd_mode == "WCMD":
             pkt = f"WCMD,{self.wheel_cmd[0]:.3f},{self.wheel_cmd[1]:.3f},{self.wheel_cmd[2]:.3f},{self.wheel_cmd[3]:.3f}\n"
         elif self.active_cmd_mode == "PWM":
             pkt = f"PWM,{self.wheel_pwm[0]},{self.wheel_pwm[1]},{self.wheel_pwm[2]},{self.wheel_pwm[3]}\n"
+        elif getattr(self, "protocol_mode", "ros_cmd") == "direct_d":
+            pkt = twist_to_d_packet(
+                self.cmd_vx, self.cmd_wz, self.conveyor_duty, self.conveyor_angle,
+                max_speed=getattr(self, "max_linear_speed", 0.62),
+                track_width=getattr(self, "track_width_m", 0.570),
+                servo_raised_deg=getattr(self, "servo_raised_deg", 90),
+                servo_lowered_deg=getattr(self, "servo_lowered_deg", 135),
+                conveyor_speed_pwm=getattr(self, "conveyor_speed_pwm", 80),
+            )
         else:
             pkt = f"CMD,{self.cmd_vx:.3f},{self.cmd_wz:.3f},{self.conveyor_duty:.2f},{int(self.dump_open)},{self.conveyor_angle:.2f}\n"
 
@@ -409,58 +476,6 @@ class ArduinoHardwareBridgeNode(Node):
         es = Bool()
         es.data = estop
         self.estop_pub.publish(es)
-
-        if self.publish_odom and (self.last_tel_ns is None or (now_ns - self.last_tel_ns) > 200_000_000):
-            if self.last_enc_ns is not None and len(parts) >= 11:
-                try:
-                    dt_ms = float(parts[1])
-                    dt = max(0.0, min(0.5, dt_ms * 1e-3))
-                    v_l = 0.5 * (v_fl + v_rl)
-                    v_r = 0.5 * (v_fr + v_rr)
-                    v_enc = 0.5 * (v_l + v_r)
-                    w_enc = (v_r - v_l) / 0.570
-                    if dt > 0.0:
-                        self.yaw = math.atan2(math.sin(self.yaw + w_enc * dt), math.cos(self.yaw + w_enc * dt))
-                        self.x += v_enc * math.cos(self.yaw) * dt
-                        self.y += v_enc * math.sin(self.yaw) * dt
-                    stamp = self.get_clock().now().to_msg()
-                    odom = Odometry()
-                    odom.header.stamp = stamp
-                    odom.header.frame_id = "odom"
-                    odom.child_frame_id = "base_footprint"
-                    odom.pose.pose.position.x = self.x
-                    odom.pose.pose.position.y = self.y
-                    odom.pose.pose.orientation.z = math.sin(0.5 * self.yaw)
-                    odom.pose.pose.orientation.w = math.cos(0.5 * self.yaw)
-                    odom.twist.twist.linear.x = v_enc
-                    odom.twist.twist.angular.z = w_enc
-                    self.odom_pub.publish(odom)
-                except ValueError:
-                    pass
-
-    def _parse_imu(self, line: str, now_ns: int) -> None:
-        parts = line.split(",")
-        if len(parts) < 7:
-            return
-        try:
-            ax, ay, az = float(parts[1]), float(parts[2]), float(parts[3])
-            gx, gy, gz = float(parts[4]), float(parts[5]), float(parts[6])
-        except ValueError:
-            return
-        if not all(math.isfinite(v) for v in (ax, ay, az, gx, gy, gz)):
-            return
-        self.last_tel_ns = now_ns
-        imu = Imu()
-        imu.header.stamp = self.get_clock().now().to_msg()
-        imu.header.frame_id = "imu_link"
-        imu.linear_acceleration.x = ax
-        imu.linear_acceleration.y = ay
-        imu.linear_acceleration.z = az
-        imu.angular_velocity.x = gx
-        imu.angular_velocity.y = gy
-        imu.angular_velocity.z = gz
-        imu.orientation_covariance[0] = -1.0
-        self.imu_pub.publish(imu)
 
     def destroy_node(self) -> None:
         if self.ser is not None:

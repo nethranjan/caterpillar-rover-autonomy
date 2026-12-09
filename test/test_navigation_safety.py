@@ -644,6 +644,42 @@ class ProductionSafetyTests(unittest.TestCase):
         # Flat sand around the rock must not become a crater.
         self.assertFalse(obj.crater_latched[int(1.65 / res), int(5.50 / res)])
 
+    def test_crater_latch_survives_ttl_only_with_strong_evidence(self):
+        # Run 12: the return leg happened ~100 s after a crater was detected, so
+        # a 15 s TTL forgot a real crater and the rover drove back over it. A
+        # latch must survive the TTL when it has accumulated strong lifetime
+        # evidence, while a weak expired latch must still die.
+        shape = (100, 180)
+        res = .05
+        obj = SimpleNamespace(
+            RES_M=res, nx=180, ny=100,
+            ema_z=np.zeros(shape, np.float32),
+            crater_latched=np.zeros(shape, bool),
+            crater_hits=np.zeros(shape, np.int32),
+            crater_total_hits=np.zeros(shape, np.int32),
+            crater_last_s=np.zeros(shape, np.float32),  # ancient
+            crater_persist_hits=30, crater_latch_ttl_s=15.0,
+            crater_hits_min=6, crater_support_min=8,
+            crater_min_cells=16, crater_max_cells=220,
+            crater_min_extent_m=0.20, crater_max_extent_m=0.90,
+            crater_max_aspect=2.50, crater_min_fill=0.30,
+            exclude_competition_crater_zones=True,
+            get_clock=lambda: SimpleNamespace(
+                now=lambda: SimpleNamespace(nanoseconds=1_000_000_000_000)
+            ),
+        )
+        strong = (slice(int(2.30 / res), int(2.55 / res)),
+                  slice(int(3.80 / res), int(4.05 / res)))
+        weak = (slice(int(3.00 / res), int(3.25 / res)),
+                slice(int(5.00 / res), int(5.25 / res)))
+        obj.crater_latched[strong] = True
+        obj.crater_latched[weak] = True
+        obj.crater_total_hits[strong] = 40
+        obj.crater_total_hits[weak] = 5
+        ObstacleGapMapperNode._detect_craters_from_map(obj)
+        self.assertTrue(obj.crater_latched[strong].all())
+        self.assertFalse(obj.crater_latched[weak].any())
+
     def test_map_level_crater_rejects_elongated_depth_bias_band(self):
         # Range-dependent stereo bias shows up as a long monotonic trench, not
         # a bowl. Latching it used to weld an 8400-cell lethal blob into the map

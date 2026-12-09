@@ -38,14 +38,16 @@ capture hardware. Keep `hardware_sync_verified=false` until measured.
 
 | Function | Mega pin | Connection |
 |---|---:|---|
-| Front-left motor driver | 5, 6 | RPWM, LPWM |
-| Front-right motor driver | 7, 8 | RPWM, LPWM |
-| Rear-left motor driver | 9, 10 | RPWM, LPWM |
-| Rear-right motor driver | 11, 12 | RPWM, LPWM |
-| Front-left encoder | 2, 22 | A, B |
-| Front-right encoder | 3, 24 | A, B |
-| Rear-left encoder | 18, 26 | A, B |
-| Rear-right encoder | 19, 28 | A, B |
+| M1 Front-left motor driver | 10, 11, 22 | RPWM, LPWM, EN (`R_EN+L_EN` jumpered; `M1_INVERT=false`) |
+| M2 Rear-left motor driver | 6, 7, 23 | RPWM, LPWM, EN (`R_EN+L_EN` jumpered; `M2_INVERT=false`) |
+| M3 Front-right motor driver | 8, 9, 24 | RPWM, LPWM, EN (`R_EN+L_EN` jumpered; `M3_INVERT=true`) |
+| M4 Rear-right motor driver | 45, 44, 46 | RPWM, LPWM, EN (`R_EN+L_EN` jumpered; `M4_INVERT=true`) |
+| Conveyor motor driver | 12, 13, 31 | RPWM, LPWM (LOW/fwd only), EN (`R_EN+L_EN` jumpered) |
+| Excavator servo (RKI-1248) | 5 | Signal via Timer3 `OC3A` (external 6–8.4 V + common GND; avoids Timer5 conflict on pins 44/45) |
+| Front-left encoder | 2, 25 | A (INT4), B |
+| Front-right encoder | 3, 27 | A (INT5), B |
+| Rear-left encoder | 18, 29 | A (INT3), B |
+| Rear-right encoder | 19, 37 | A (INT2), B |
 | E-stop monitoring | 30 | Normally closed auxiliary contact to GND; INPUT_PULLUP |
 | IMU SPI | 52, 51, 50, 53 | SCK, SDA/DI, DO, CS on Adafruit breakout |
 | IMU power | regulated 5 V, GND | VIN, GND on breakout |
@@ -53,9 +55,7 @@ capture hardware. Keep `hardware_sync_verified=false` until measured.
 | ToF power | regulated 5 V, GND | VIN, GND on carriers |
 | ToF XSHUT | 32, 33, 34, 35, 36 | Front-left, front-right, left, right, rear |
 | Sharp analog outputs | A0, A1, A2, A3 | Front-left, front-right, downward-left, downward-right |
-| Hinge signal (reserved) | 44 | Servo signal; keep firmware disabled until travel measured |
-| Shared drive enable (reserved) | 31 | R_EN/L_EN control with default-off pull-down; requires firmware configuration |
-| Host communication | USB | Mega to Mini PC |
+| Host communication | USB (19200 baud) | Mega to PC/Mini PC (`COM9` on Windows / `/dev/ttyACM0` on Linux) |
 
 For Pololu XSHUT, drive LOW or release as INPUT with no pull-up; **never drive
 HIGH at 5 V**. At startup hold all five low, release one at a time, and assign

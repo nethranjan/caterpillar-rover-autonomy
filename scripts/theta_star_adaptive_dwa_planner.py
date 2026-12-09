@@ -986,7 +986,8 @@ class ThetaStarAdaptiveDwaNode(Node):
 
         v, w = self._ramp_cmd(cand_v, cand_w)
         if v == 0.0 and w == 0.0 and math.hypot(tx - rx, ty - ry) > 0.35:
-            turn_w = 0.90 if heading_err >= 0.0 else -0.90
+            pdir = getattr(self, "_pivot_dir", 0)
+            turn_w = 0.90 * float(pdir) if pdir != 0 else (0.90 if heading_err >= 0.0 else -0.90)
             if self._pivot_clear(rx, ry, ryaw, turn_w, thresh=99):
                 v, w = 0.0, turn_w
             elif self._pivot_clear(rx, ry, ryaw, -turn_w, thresh=99):

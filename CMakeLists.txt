@@ -36,6 +36,7 @@ install(
     scripts/generate_arena_meshes.py
     scripts/power_cycle_test.py
     scripts/rover_hud_teleop.py
+    scripts/ares_gamepad_teleop.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

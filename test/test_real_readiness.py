@@ -7,11 +7,46 @@ import numpy as np
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'scripts'))
 from stereo_depth_calibrator import fit_ground_plane_ransac
 from obstacle_gap_mapper import ObstacleGapMapperNode
-from arduino_hardware_bridge import ArduinoHardwareBridgeNode
+from arduino_hardware_bridge import ArduinoHardwareBridgeNode, twist_to_d_packet
+from ares_gamepad_teleop import compute_skid_steer_pwm, ServoRampState, format_direct_packet, select_profile
 from sensor_msgs.msg import LaserScan
 
 
 class RealReadinessTests(unittest.TestCase):
+    def test_direct_d_protocol_and_skid_steer(self):
+        self.assertEqual(compute_skid_steer_pwm(1.0, 0.0, False, False), (255, 255))
+        self.assertEqual(compute_skid_steer_pwm(0.0, 1.0, False, False), (-255, -255))
+        self.assertEqual(compute_skid_steer_pwm(0.0, 0.0, True, False), (255, -255))
+        self.assertEqual(compute_skid_steer_pwm(0.0, 0.0, False, True), (-255, 255))
+        self.assertEqual(format_direct_packet(255, -255, 120, True), 'D,255,-255,120,1\n')
+
+        srv = ServoRampState(init_deg=90, min_deg=0, max_deg=180, step_deg=1, interval_s=0.03)
+        self.assertEqual(srv.update(True, False, 1.00), 91)
+        self.assertEqual(srv.update(True, False, 1.01), 91)  # rate-limited within 30ms
+        self.assertEqual(srv.update(False, True, 1.05), 90)
+        self.assertEqual(srv.update(False, False, 1.10), 90)  # holds on release
+
+        pkt = twist_to_d_packet(0.62, 0.0, conveyor_duty=1.0, conveyor_angle=1.0)
+        self.assertEqual(pkt, 'D,255,255,135,80\n')
+        self.assertEqual(select_profile('PS4 Controller').name, 'ps4')
+        self.assertEqual(select_profile('Xbox One S Controller').name, 'xbox')
+
+    def test_firmware_pin_map_has_no_conflicts_or_timer5_servo(self):
+        import re
+        ino = (pathlib.Path(__file__).resolve().parents[1] / 'firmware/arduino_mega_skid_steer/arduino_mega_skid_steer.ino').read_text()
+        self.assertNotIn('#include <Servo.h>', ino)  # Servo.h hijacks Timer5 and breaks M4 pins 44/45
+        self.assertIn('OCR3A', ino)
+        pins = {}
+        for m in re.finditer(r'#define\s+((?:M\d_|CONVEYOR_|ENC_|ESTOP|SERVO)\w*_PIN)\s+(\d+)', ino):
+            name, pin = m.group(1), int(m.group(2))
+            self.assertNotIn(pin, pins, f'Pin {pin} reused by {name} and {pins.get(pin)}')
+            pins[pin] = name
+        self.assertEqual(pins[45], 'M4_RR_RPWM_PIN')
+        self.assertEqual(pins[44], 'M4_RR_LPWM_PIN')
+        self.assertEqual(pins[46], 'M4_RR_EN_PIN')
+        self.assertEqual(pins[31], 'CONVEYOR_EN_PIN')
+        self.assertEqual(pins[5], 'SERVO_PIN')
+
     def test_crater_floor_cannot_become_ground_plane(self):
         rng = np.random.default_rng(17)
         xy = rng.uniform([.5, -.7], [2.5, .7], (500, 2))

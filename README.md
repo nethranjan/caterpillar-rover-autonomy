@@ -29,6 +29,22 @@ of mass and inertia. It is not simulated collection/dumping of material. Frictio
 is a sensitivity parameter, not a calibrated soil model. Temporary worlds use
 absolute asset paths and do not modify the source arena.
 
+## Calibration (real rover)
+
+Identity calibration is used in simulation. On hardware, calibrate first and the
+same nodes consume the results:
+
+```bash
+python3 scripts/stereo_calibration_tool.py --board charuco
+python3 scripts/stereo_calibration_tool.py --validate config/ov9281_stereo_calib.yaml
+python3 scripts/sensor_calibration_tool.py tof
+python3 scripts/sensor_calibration_tool.py odom --distance 2.0
+python3 scripts/sensor_calibration_tool.py imu
+```
+
+See [docs/REAL_ROVER_READINESS.md](docs/REAL_ROVER_READINESS.md) for the board,
+quality gates and the full bring-up sequence.
+
 ## Route behavior
 
 - The return goes toward the berm directly, without a mandatory southern portal.
@@ -48,10 +64,12 @@ absolute asset paths and do not modify the source arena.
   rock, and a depression must be 0.055 m deep to count as crater evidence. A
   crater is latched only after several independent frames vote for a **compact,
   round bowl**: a local minimum with support in a 5x5 window, bounded cell count,
-  extent, aspect ratio and fill. Long range-dependent "trenches" are rejected, and
-  latches expire after 15 s without fresh evidence, so false positives cannot
-  accumulate into a map-wide lethal blob. Low rocks are still caught by the ToF
-  ring and the sharp IR pair. Parameters: `camera_obstacle_min_height_m`,
+  extent, aspect ratio and fill. Long range-dependent "trenches" are rejected. A
+  latch is held for 120 s without fresh evidence (a 15 s hold forgot a real
+  crater during the return leg), and a crater with strong lifetime support keeps
+  its latch for the rest of the mission. False positives still expire, so they
+  cannot accumulate into a map-wide lethal blob. Low rocks are still caught by
+  the ToF ring and the sharp IR pair. Parameters: `camera_obstacle_min_height_m`,
   `camera_crater_min_depth_m`, `crater_*`.
 - Camera and ToF evidence are fused in log-odds: stereo authority is scaled by the
   live valid-depth ratio, ToF face evidence by its calibrated weight, and a

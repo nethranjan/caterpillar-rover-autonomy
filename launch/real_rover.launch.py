@@ -25,6 +25,8 @@ def generate_launch_description():
     left_cam_dev = LaunchConfiguration("left_cam_dev")
     right_cam_dev = LaunchConfiguration("right_cam_dev")
     serial_port = LaunchConfiguration("serial_port")
+    baud_rate = LaunchConfiguration("baud_rate")
+    protocol_mode = LaunchConfiguration("protocol_mode")
     max_speed = LaunchConfiguration("max_speed")
     enable_arduino = LaunchConfiguration("enable_arduino")
     berm_rel_x = LaunchConfiguration("berm_rel_x")
@@ -48,6 +50,8 @@ def generate_launch_description():
         DeclareLaunchArgument("left_cam_dev", default_value="/dev/video0"),
         DeclareLaunchArgument("right_cam_dev", default_value="/dev/video2"),
         DeclareLaunchArgument("serial_port", default_value="/dev/ttyACM0"),
+        DeclareLaunchArgument("baud_rate", default_value="19200"),
+        DeclareLaunchArgument("protocol_mode", default_value="ros_cmd"),
         DeclareLaunchArgument("max_speed", default_value="0.15"),
         DeclareLaunchArgument("enable_arduino", default_value="true"),
         DeclareLaunchArgument("hardware_sync_verified", default_value="false"),
@@ -97,6 +101,10 @@ def generate_launch_description():
             parameters=[{
                 "use_sim_time": False,
                 "serial_port": serial_port,
+                "baud_rate": baud_rate,
+                "protocol_mode": protocol_mode,
+                "cmd_timeout_s": 0.35,
+                "max_linear_speed": max_speed,
             }],
         ),
         Node(

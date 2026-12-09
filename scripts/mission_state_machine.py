@@ -380,12 +380,12 @@ class MissionStateMachineNode(Node):
             berm = (self.berm_x, self.berm_y)
         bx, by = berm
         raw_candidates = [
-            (2.14, min(1.32, max(0.62, by)), 0.0),
-            (2.45, min(1.30, max(0.62, by)), 2.0),
-            (max(0.72, min(1.78, bx)), 1.78, 4.0),
+            (2.38, min(1.32, max(0.62, by)), 0.0),
+            (2.48, min(1.30, max(0.62, by)), 2.0),
+            (max(0.72, min(1.78, bx)), 1.84, 4.0),
             (2.38, min(1.42, max(0.62, by + 0.35)), 6.0),
             (2.38, max(0.60, min(1.30, by - 0.30)), 6.0),
-            (2.14, 1.84, 8.0),
+            (2.16, 1.88, 8.0),
         ]
         best_score = 1e18
         best_stage = None
