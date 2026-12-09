@@ -35,20 +35,29 @@ absolute asset paths and do not modify the source arena.
   Global A* searches both sides of obstacles and penalizes tight/slow corridors.
   Cost-preserving string pulling removes redundant bends without restoring unsafe
   shortcuts. The old planner filename remains for launch compatibility.
-- Default rock inflation is 0.35 m from occupied cells; crater inflation is 0.46 m.
-  These include the rover half-width and a larger margin. Three offset samples
-  check the front/rear overhang against the inflated map. Latched craters also
-  carry a 0.85 m hazard halo (0.47 m overhang + 0.38 m braking margin): approach
-  is priced, and any still-unobserved cell inside the halo is published lethal so
-  a crater cannot be entered from its unseen far side.
+- Default rock inflation is 0.45 m from occupied cells; crater inflation is 0.60 m.
+  These include the rover half-width and a larger comfort margin. Three offset
+  samples check the front/rear overhang against the inflated map. Latched craters
+  also carry a 1.05 m hazard halo (0.47 m overhang + braking margin): approach is
+  priced, and any still-unobserved cell inside the halo is published lethal so a
+  crater cannot be entered from its unseen far side. The excavation zone
+  (`x in [7.45, 8.80]`) is kept clear of rock and crater evidence so the sand to
+  dig is always reachable; only the arena wall stays lethal there.
 - Stereo depth noise grows with range, so camera evidence is deliberately
   conservative: a cell must stand 0.10 m proud of the fitted sand plane to be a
   rock, and a depression must be 0.055 m deep to count as crater evidence. A
-  crater is only latched after several frames show a spatially extended
-  depression (>= 6 depressed cells in a 5x5 window), so isolated depth pinholes
-  can never weld a 1 m lethal disc into the map. Low rocks are still caught by the
-  ToF ring and the sharp IR pair. Parameters:
-  `camera_obstacle_min_height_m`, `camera_crater_min_depth_m`.
+  crater is latched only after several independent frames vote for a **compact,
+  round bowl**: a local minimum with support in a 5x5 window, bounded cell count,
+  extent, aspect ratio and fill. Long range-dependent "trenches" are rejected, and
+  latches expire after 15 s without fresh evidence, so false positives cannot
+  accumulate into a map-wide lethal blob. Low rocks are still caught by the ToF
+  ring and the sharp IR pair. Parameters: `camera_obstacle_min_height_m`,
+  `camera_crater_min_depth_m`, `crater_*`.
+- Camera and ToF evidence are fused in log-odds: stereo authority is scaled by the
+  live valid-depth ratio, ToF face evidence by its calibrated weight, and a
+  simultaneous camera+ToF hit earns a confirmation bonus. `config/sensor_calibration.yaml`
+  (written by `sensor_calibration_tool.py`) supplies per-face ToF `scale`/`bias_m`
+  and the fusion weights; identity values are safe in simulation.
 - The rover's own chassis footprint is never allowed to become lethal. When
   stereo refines a boulder's position mid-drive its inflated halo can expand over
   the cell the rover already occupies; clearing only the body footprint (0.44 x

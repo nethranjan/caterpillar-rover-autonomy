@@ -4,8 +4,9 @@ The implementation and its validation limits are summarized in [README.md](READM
 
 | File | Implemented role |
 |---|---|
-| `stereo_calibration_tool.py` | Intrinsic/extrinsic calibration and rectification matrices |
-| `stereo_depth_calibrator.py` | Timestamp pairing, rectification, SGBM/WLS, RANSAC ground residuals; matched rectified image/depth and plane-inclination point attributes |
+| `stereo_calibration_tool.py` | Zhang/Bouguet and ChArUco stereo calibration with sub-pixel corners, per-view MAD outlier rejection, optional rational lens model, epipolar-RMS gate |
+| `stereo_depth_calibrator.py` | Timestamp pairing, rectification, SGBM/WLS, RANSAC ground residuals; rejects a calibration whose own quality report is bad |
+| `sensor_calibration_tool.py` | Robust ToF affine fit (Theil-Sen + sigma clipping), odometry scale/wheel radius, IMU bias and overlapping Allan deviation; derives camera/ToF fusion weights |
 | `state_estimator.py`, `navigation_core.py` | Wheel/gyro planar EKF, rectified stereo LK/PnP odometry, gated ArUco observations, source-age diagnostics and covariance |
 | `obstacle_gap_mapper.py` | Occupancy evidence, observed/unknown mask, terrain slope/roughness, separate rock/crater inflation and unsigned distance-transform costs |
 | `gap_confidence_evaluator.py` | Advisory gap score with depth uncertainty and temporal support; not a calibrated probability |
