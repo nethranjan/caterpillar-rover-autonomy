@@ -817,6 +817,65 @@ class ProductionSafetyTests(unittest.TestCase):
         ObstacleGapMapperNode._on_sharp_crater(obj, scan, .135)
         self.assertTrue(obj.crater_latched[42, 31])
 
+    def test_ignores_small_pebbles_keeps_real_boulders_and_fuses_slam(self):
+        shape = (100, 180)
+        obj = SimpleNamespace(
+            RES_M=.05, nx=180, ny=100, rover_world=(1.0, 2.5, 0.0),
+            camera_cal_failed=False, camera_degraded=False, _cloud_fresh=True,
+            last_tof_hit_s=np.full(shape, -100.0, np.float32),
+            last_cam_obs_s=np.full(shape, 5.0, np.float32),
+            crater_latched=np.zeros(shape, bool), observed=np.zeros(shape, bool),
+            log_odds=np.zeros(shape, np.float32), ema_z=np.zeros(shape, np.float32),
+            hit_count=np.zeros(shape, np.int32),
+            camera_obs_h=0.12, rock_min_cells=10, rock_min_extent_m=0.18,
+            spawn_x=1.0, spawn_y=3.25, enable_slam_fusion=True,
+            get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=5_000_000_000)),
+        )
+        # Small pebble (2x2 = 4 cells = 10cm): must be ignored and scrubbed from obs_binary
+        obj.ema_z[20:22, 60:62] = 0.22
+        obj.hit_count[20:22, 60:62] = 3
+        obj.log_odds[20:22, 60:62] = 1.8
+        # Real boulder (4x4 = 16 cells = 20cm x 20cm, height 24cm): must remain detected
+        obj.ema_z[60:64, 90:94] = 0.24
+        obj.hit_count[60:64, 90:94] = 3
+        obj.log_odds[60:64, 90:94] = 2.0
+
+        clusters, obs_bin = ObstacleGapMapperNode._cluster_obstacles(obj)
+        self.assertEqual(len(clusters), 1)
+        self.assertFalse(obs_bin[20:22, 60:62].any())
+        self.assertTrue(obs_bin[60:64, 90:94].all())
+
+        # SLAM occupancy fusion: real boulder cluster (4x4) in map coordinates fused; 1-cell noise ignored
+        from nav_msgs.msg import OccupancyGrid
+        g = OccupancyGrid()
+        g.info.resolution = 0.05
+        g.info.width, g.info.height = 100, 80
+        g.info.origin.position.x = 0.0
+        g.info.origin.position.y = -2.0
+        arr = np.full((80, 100), -1, dtype=np.int8)
+        arr[20, 40] = 100                  # 1-cell SLAM noise
+        arr[40:44, 70:74] = 100            # real SLAM boulder at world (4.5..4.7, 3.25..3.45)
+        arr[30:34, 150:154] = 100 if 154 < 100 else 0
+        g.data = arr.ravel().tolist()
+        ObstacleGapMapperNode._on_slam_grid(obj, g)
+        self.assertEqual(float(obj.log_odds[int(2.25 / .05), int(3.0 / .05)]), 0.0)
+        self.assertGreaterEqual(float(obj.log_odds[int(3.30 / .05), int(4.55 / .05)]), 1.40)
+
+    def test_smooth_path_and_early_high_cost_replan_trigger(self):
+        from nav_msgs.msg import OccupancyGrid
+        grid = np.zeros((100, 180), dtype=np.int8)
+        grid[30:70, 80:84] = 100
+        cm = OccupancyGrid()
+        cm.info.resolution = 0.05
+        obj = SimpleNamespace(grid_np=grid, costmap=cm)
+        sharp = [(1.0, 1.0), (3.5, 1.0), (3.5, 4.0)]
+        sm = ThetaStarAdaptiveDwaNode._smooth_path(obj, sharp)
+        self.assertGreater(len(sm), len(sharp))
+        # High-cost ridge (>= 82) across current path segment triggers early advance replan
+        grid[20, 60] = 84
+        grid[20, 61] = 84
+        self.assertTrue(ThetaStarAdaptiveDwaNode._path_is_blocked(obj, [(1.0, 1.02), (4.5, 1.02)], 1.0, 1.02))
+
 
 class ScenarioTests(unittest.TestCase):
     def test_loaded_scenario_mass_and_resources(self):

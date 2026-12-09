@@ -78,7 +78,7 @@ def plan_route(grid, res, start, goal, unknown_weight=40.0):
             return []
     blocked = (grid_arr >= 95).tolist()
     unknown_weight = max(1.0, float(unknown_weight))
-    w_arr = np.where(grid_arr < 0, unknown_weight, 1.0 + 3.0 * (np.clip(grid_arr, 0, 94).astype(np.float64) / 94.0) ** 2).tolist()
+    w_arr = np.where(grid_arr < 0, unknown_weight, 1.0 + 5.0 * (np.clip(grid_arr, 0, 94).astype(np.float64) / 94.0) ** 2).tolist()
     gx, gy = g
     sqrt2 = math.sqrt(2.0)
     cardinals = ((1, 0), (-1, 0), (0, 1), (0, -1))

@@ -181,6 +181,7 @@ def generate_launch_description():
         launch_arguments={
             "use_sim_time": use_sim_time,
             "publish_tf": "false",
+            "fresh_db": "true",
             "detection_rate": rtabmap_detection_rate,
             "range_max": rtabmap_range_max,
         }.items(),
@@ -203,7 +204,7 @@ def generate_launch_description():
             DeclareLaunchArgument("max_cycles", default_value="2"),
             DeclareLaunchArgument("scan_for_aruco_lock", default_value="false"),
             DeclareLaunchArgument("enable_route_memory", default_value="true"),
-            DeclareLaunchArgument("enable_rtabmap", default_value="false"),
+            DeclareLaunchArgument("enable_rtabmap", default_value="true"),
             # i5 dev profile. On an i3 mini-PC override: process_width:=320
             # process_height:=180 target_fps:=8.0 opencv_threads:=1
             # use_wls_filter:=false compute_threads:=1 rtabmap_detection_rate:=5.0

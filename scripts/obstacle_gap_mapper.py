@@ -77,52 +77,41 @@ class ObstacleGapMapperNode(Node):
         # Inflation is minimum rover-center clearance from an occupied cell. Keep a
         # clear safety bubble so the rover never brushes a rock even when the path
         # is greedy; the soft ESDF cost below pushes it toward the corridor centre.
-        self.declare_parameter("rock_inflation_m", 0.44)
-        self.declare_parameter("crater_inflation_m", 0.50)
+        self.declare_parameter("rock_inflation_m", 0.50)
+        self.declare_parameter("crater_inflation_m", 0.58)
         # Extra repulsion ring beyond the hard crater inflation. Anything still
         # unobserved inside this ring is published as lethal so a crater cannot be
         # approached from its far, unseen side.
-        self.declare_parameter("crater_danger_m", 0.85)
+        self.declare_parameter("crater_danger_m", 0.95)
         self.crater_danger_m = float(self.get_parameter("crater_danger_m").value)
-        self.declare_parameter("wall_margin_m", 0.35)
-        # Stereo depth noise grows with range^2. A 6.5 cm threshold turns the
-        # far ground edge into a ring of phantom obstacles, so obstacles must
-        # stand at least 10 cm proud of the sand here (real boulders are
-        # 22-30 cm tall; low rocks are still caught by the ToF ring).
-        self.declare_parameter("camera_obstacle_min_height_m", 0.10)
-        # Likewise a crater must be clearly deeper than the depth noise floor
-        # before the camera is allowed to latch it as a hazard.
-        self.declare_parameter("camera_crater_min_depth_m", 0.045)
+        self.declare_parameter("wall_margin_m", 0.38)
+        # Stereo depth noise & tiny pebbles (<12cm) are ignored; real boulders are 22-30cm tall
+        # and >=26cm wide (ToF still catches any >14cm tall rock reliably).
+        self.declare_parameter("camera_obstacle_min_height_m", 0.12)
+        self.declare_parameter("rock_min_cells", 10)
+        self.declare_parameter("rock_min_extent_m", 0.18)
+        # Likewise a crater must be clearly deeper and wider than sand ripples
+        # (real craters are 44-50 cm across, 10-14 cm deep).
+        self.declare_parameter("camera_crater_min_depth_m", 0.050)
         self.camera_obs_h = float(self.get_parameter("camera_obstacle_min_height_m").value)
+        self.rock_min_cells = int(self.get_parameter("rock_min_cells").value)
+        self.rock_min_extent_m = float(self.get_parameter("rock_min_extent_m").value)
         self.camera_crater_d = float(self.get_parameter("camera_crater_min_depth_m").value)
-        # Map-level crater confirmation. A single frame fits a plane to the whole
-        # view, so a broad shallow bowl is partially absorbed; instead each frame
-        # votes where its own plane says "below sand", and a latch needs several
-        # independent votes plus a compact, round component.
-        self.declare_parameter("crater_min_cells", 9)
-        # A real crater is ~0.44-0.50 m across. Reject much larger
-        # "depressions" (e.g. a range-dependent negative bias band) so they cannot
-        # weld a huge lethal halo into the map.
+        # Map-level crater confirmation (rejects small ripples & narrow bias bands).
+        self.declare_parameter("crater_min_cells", 14)
         self.declare_parameter("crater_max_cells", 220)
-        # A real competition crater is 0.44-0.50 m across (core below -4.2 cm is
-        # ~0.24 m across) and roughly round. An elongated band is depth bias.
-        self.declare_parameter("crater_min_extent_m", 0.15)
+        self.declare_parameter("crater_min_extent_m", 0.22)
         self.declare_parameter("crater_max_extent_m", 0.90)
         self.declare_parameter("crater_max_aspect", 2.50)
         self.declare_parameter("crater_min_fill", 0.30)
-        # A crater latch must be re-confirmed by fresh depth, and old latches
-        # expire. Without a TTL, noisy frames accumulate false craters for the
-        # whole run and their halos eventually seal the arena. The hold must be
-        # longer than the time the rover spends away from a crater: a 15 s TTL
-        # forgot a real crater during the return leg, so the rover drove back
-        # over it. A false positive is still bounded by the same clock.
         self.declare_parameter("crater_latch_ttl_s", 120.0)
-        # Evidence that keeps coming back is retained past the TTL. A few noisy
-        # frames cannot reach this many votes because the compact-bowl gates
-        # must pass first.
         self.declare_parameter("crater_persist_hits", 30)
-        self.declare_parameter("crater_hits_min", 4)
-        self.declare_parameter("crater_support_min", 5)
+        self.declare_parameter("crater_hits_min", 5)
+        self.declare_parameter("crater_support_min", 6)
+        self.declare_parameter("enable_slam_fusion", True)
+        self.declare_parameter("slam_grid_topic", "grid_prob_map")
+        self.enable_slam_fusion = bool(self.get_parameter("enable_slam_fusion").value)
+        self.slam_grid_topic = str(self.get_parameter("slam_grid_topic").value)
         self.crater_min_cells = int(self.get_parameter("crater_min_cells").value)
         self.crater_max_cells = int(self.get_parameter("crater_max_cells").value)
         self.crater_min_extent_m = float(self.get_parameter("crater_min_extent_m").value)
@@ -203,6 +192,9 @@ class ObstacleGapMapperNode(Node):
         self.create_subscription(LaserScan, "tof/left", lambda m: self._on_tof(m, 0.000, +0.192, 0.140, 0.5 * math.pi, 2.00, "left"), 10)
         self.create_subscription(LaserScan, "tof/right", lambda m: self._on_tof(m, 0.000, -0.192, 0.140, -0.5 * math.pi, 2.00, "right"), 10)
         self.create_subscription(LaserScan, "tof/rear", lambda m: self._on_tof(m, -0.288, 0.000, 0.134, math.pi, 2.00, "rear"), 10)
+        self.last_slam_rx_s: float = -100.0
+        if self.enable_slam_fusion:
+            self.create_subscription(OccupancyGrid, self.slam_grid_topic, self._on_slam_grid, 3)
 
         self.costmap_pub = self.create_publisher(OccupancyGrid, "stereo/costmap", 5)
         self.terrain_pub = self.create_publisher(UInt8MultiArray, "stereo/terrain_layers", 5)
@@ -735,11 +727,9 @@ class ObstacleGapMapperNode(Node):
         if tof_only:
             obs_bool = (self.log_odds >= 1.40) & (self.hit_count >= 2)
         else:
-            # Camera-only obstacle gate. Use the smoothed elevation directly: a
-            # cell that stays >=10 cm above the fitted sand plane over two hits is
-            # a real object (sand relief is only +-3.3 cm), whereas the combined
-            # log-odds could be diluted by 2D free rays clipping past a boulder.
-            camera_elev = (self.ema_z >= 0.10) & (self.hit_count >= 2)
+            # Camera-only obstacle gate (real rocks >= 12 cm proud of sand; ToF still catches all >= 14 cm rocks).
+            obs_h = float(getattr(self, "camera_obs_h", 0.12))
+            camera_elev = (self.ema_z >= obs_h) & (self.hit_count >= 2)
             obs_bool = (
                 camera_elev
                 | ((self.log_odds >= 1.40) & (self.hit_count >= 3))
@@ -755,6 +745,8 @@ class ObstacleGapMapperNode(Node):
         num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(obs_binary, connectivity=8)
 
         rx, ry, _ = self.rover_world
+        min_rock_cells = int(getattr(self, "rock_min_cells", 10))
+        min_rock_extent = float(getattr(self, "rock_min_extent_m", 0.18))
         clusters: List[dict] = []
 
         for lbl in range(1, num_labels):
@@ -769,29 +761,32 @@ class ObstacleGapMapperNode(Node):
             has_tof = bool(np.any(tof_confirmed[y0:y1, x0:x1][mask]))
             has_cam = bool(last_cam_obs is not None and np.any((now_s - last_cam_obs[y0:y1, x0:x1][mask]) < 1.2))
             has_latched_crater = bool(crater_latched is not None and np.any(crater_latched[y0:y1, x0:x1][mask]))
+            w_box = float(bw) * self.RES_M
+            h_box = float(bh) * self.RES_M
             if has_tof:
-                min_area = 1
+                keep_comp = area >= 1
             elif has_latched_crater:
-                min_area = 1
+                keep_comp = area >= 1
             elif tof_only:
-                min_area = 2
+                keep_comp = area >= 2
             else:
-                min_area = 4
-            if area < min_area:
+                # Ignore small pebbles/ripples below real rock physical dimensions.
+                keep_comp = (area >= min_rock_cells) and (max(w_box, h_box) >= min_rock_extent)
+            if not keep_comp:
+                # Scrub small noise blobs from obs_binary so they are never inflated into fake lethal disks.
+                obs_binary[y0:y1, x0:x1][mask] = 0
                 continue
             cx_cell, cy_cell = float(centroids[lbl, 0]), float(centroids[lbl, 1])
             mx = (cx_cell + 0.5) * self.RES_M
             my = (cy_cell + 0.5) * self.RES_M
 
-            w_box = float(bw) * self.RES_M
-            h_box = float(bh) * self.RES_M
-            rad = max(0.12, 0.5 * math.hypot(w_box, h_box))
+            rad = max(0.14, 0.5 * math.hypot(w_box, h_box))
             if rad > 0.55:
                 rad = max(0.14, math.sqrt((area * self.RES_M * self.RES_M) / math.pi) + 0.04)
 
             hits = float(np.sum(self.hit_count[y0:y1, x0:x1][mask]))
             mean_z = float(np.mean(self.ema_z[y0:y1, x0:x1][mask]))
-            is_crater = has_latched_crater or mean_z < -0.036
+            is_crater = has_latched_crater or mean_z < -0.045
 
             clusters.append({
                 "x": mx,
@@ -865,7 +860,7 @@ class ObstacleGapMapperNode(Node):
         stale = (now_s - crater_last) > ttl
         if np.any(stale):
             crater_hits[stale] = 0
-        cand = (crater_hits >= hits_min) & (self.ema_z < -0.042)
+        cand = (crater_hits >= hits_min) & (self.ema_z < -0.048)
         if not np.any(cand):
             crater_latched &= ~(stale & ~persist)
             return
@@ -1010,12 +1005,11 @@ class ObstacleGapMapperNode(Node):
         # falsely bridging wider navigable corridors between bounding-box approximations.
         free_u8 = (~hard_mask).astype(np.uint8)
         dist_m = cv2.distanceTransform(free_u8, cv2.DIST_L2, 3) * self.RES_M
-        # Two-band clearance field: a strong push away from the inflated surface
-        # plus a mild long-range term so paths seek the corridor centre instead of
-        # shaving the edge. Caps at 78 so it never becomes lethal (95).
-        near_band = np.clip((0.45 - dist_m) / 0.45, 0.0, 1.0) * 60.0
-        far_band = np.clip((0.85 - dist_m) / 0.85, 0.0, 1.0) * 20.0
-        esdf_cost = np.clip(near_band + far_band, 0.0, 78.0)
+        # Comfortable two-band clearance field: strong push 0.60m beyond the hard inflation
+        # plus long-range gradient out to 1.15m so routes stay comfortably centered in corridors.
+        near_band = np.clip((0.60 - dist_m) / 0.60, 0.0, 1.0) * 65.0
+        far_band = np.clip((1.15 - dist_m) / 1.15, 0.0, 1.0) * 24.0
+        esdf_cost = np.clip(near_band + far_band, 0.0, 86.0)
 
         # 2.5D Traversability slope/roughness penalty (0..22) on observed free cells
         need_terrain = getattr(self.terrain_pub, "get_subscription_count", lambda: 1)() > 0
@@ -1190,6 +1184,59 @@ class ObstacleGapMapperNode(Node):
         out_msg = String()
         out_msg.data = json.dumps(payload)
         self.gaps_pub.publish(out_msg)
+
+    def _on_slam_grid(self, msg: OccupancyGrid) -> None:
+        """Fuse RTAB-Map persistent loop-closed occupancy (/grid_prob_map) into long-horizon map."""
+        if not getattr(self, "enable_slam_fusion", True) or msg.info.width == 0 or msg.info.height == 0:
+            return
+        res_s = float(msg.info.resolution)
+        if res_s <= 0.01:
+            return
+        arr = np.asarray(msg.data, dtype=np.int16).reshape(int(msg.info.height), int(msg.info.width))
+        ox = float(self.spawn_x) + float(msg.info.origin.position.x)
+        oy = float(self.spawn_y) + float(msg.info.origin.position.y)
+
+        # Ignore tiny speckle clusters from SLAM grid; only fuse real obstacle objects
+        occ = (arr >= 70).astype(np.uint8)
+        if np.any(occ):
+            n_lbl, lbls, st, _ = cv2.connectedComponentsWithStats(occ, connectivity=8)
+            min_cells = max(4, int(round(getattr(self, "rock_min_cells", 10) * ((self.RES_M / res_s) ** 2))))
+            keep_occ = np.zeros_like(occ, dtype=bool)
+            for l in range(1, n_lbl):
+                area = int(st[l, cv2.CC_STAT_AREA])
+                wb = float(st[l, cv2.CC_STAT_WIDTH]) * res_s
+                hb = float(st[l, cv2.CC_STAT_HEIGHT]) * res_s
+                if area >= min_cells and max(wb, hb) >= float(getattr(self, "rock_min_extent_m", 0.18)):
+                    keep_occ |= (lbls == l)
+            if np.any(keep_occ):
+                sy, sx = np.nonzero(keep_occ)
+                wx = ox + (sx.astype(np.float32) + 0.5) * res_s
+                wy = oy + (sy.astype(np.float32) + 0.5) * res_s
+                # Only update Obstacle Zone & outer walls (never overwrite Construction/Excavation floor)
+                in_b = (wx > 2.05) & (wx < 7.45) & (wy > 0.35) & (wy < 4.65)
+                if np.any(in_b):
+                    ix = np.clip((wx[in_b] / self.RES_M).astype(np.int32), 0, self.nx - 1)
+                    iy = np.clip((wy[in_b] / self.RES_M).astype(np.int32), 0, self.ny - 1)
+                    u_cells = np.unique(iy * self.nx + ix)
+                    uy, ux = np.divmod(u_cells, self.nx)
+                    self.observed[uy, ux] = True
+                    # Gently reinforce persistent SLAM memory without saturating false echoes
+                    upd = self.log_odds[uy, ux] < 2.4
+                    self.log_odds[uy[upd], ux[upd]] = np.maximum(self.log_odds[uy[upd], ux[upd]], 1.45)
+                    self.hit_count[uy[upd], ux[upd]] = np.maximum(self.hit_count[uy[upd], ux[upd]], 3)
+                    self.ema_z[uy[upd], ux[upd]] = np.maximum(self.ema_z[uy[upd], ux[upd]], float(getattr(self, "camera_obs_h", 0.12)))
+
+        free_m = (arr >= 0) & (arr <= 25)
+        if np.any(free_m):
+            fy, fx = np.nonzero(free_m)
+            wx_f = ox + (fx.astype(np.float32) + 0.5) * res_s
+            wy_f = oy + (fy.astype(np.float32) + 0.5) * res_s
+            in_f = (wx_f > 0.35) & (wx_f < 8.65) & (wy_f > 0.35) & (wy_f < 4.65)
+            if np.any(in_f):
+                ix_f = np.clip((wx_f[in_f] / self.RES_M).astype(np.int32), 0, self.nx - 1)
+                iy_f = np.clip((wy_f[in_f] / self.RES_M).astype(np.int32), 0, self.ny - 1)
+                self.observed[iy_f, ix_f] = True
+        self.last_slam_rx_s = self.get_clock().now().nanoseconds * 1e-9
 
 
 def main(args=None) -> None:

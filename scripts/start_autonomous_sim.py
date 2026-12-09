@@ -121,7 +121,8 @@ def main() -> None:
     parser.add_argument("--payload-kg", type=float, default=0., help="Fixed hopper load for the whole stress-test run")
     parser.add_argument("--friction-scale", type=float, default=1., help="Rigid-contact friction sensitivity multiplier (0.2..1.5)")
     parser.add_argument("--simulate-camera-failure", action="store_true", help="Simulate camera calibration failure to test ToF-only fallback")
-    parser.add_argument("--enable-rtabmap", action="store_true", help="Start RTAB-Map RGB-D SLAM in mapping-only mode (needs ros-humble-rtabmap-ros)")
+    parser.add_argument("--enable-rtabmap", action="store_true", help="Enable RTAB-Map RGB-D SLAM (default on when installed)")
+    parser.add_argument("--disable-rtabmap", action="store_true", help="Disable RTAB-Map RGB-D SLAM even if installed")
     parser.add_argument(
         "--compute-profile", choices=("i3", "i5"), default="i5",
         help="Vision/SLAM budget. 'i5' (default) uses 640x360 @12fps, 3 OpenCV threads and WLS; "
@@ -282,16 +283,26 @@ def main() -> None:
         ] + extra_args
         _spawn(fname, cmd, required=True)
 
+    rtabmap_wanted = not args.disable_rtabmap
     if args.enable_rtabmap:
-        print(f"Launching RTAB-Map RGB-D SLAM (mapping-only; profile={args.compute_profile}, "
-              f"detection_rate={profile['rtab_rate']} Hz)...")
-        _spawn("rtabmap", [
-            "ros2", "launch",
-            os.path.join(pkg_root, "launch", "slam_rtabmap.launch.py"),
-            "use_sim_time:=true", "publish_tf:=false",
-            f"detection_rate:={profile['rtab_rate']}",
-            f"range_max:={profile['range_max']}",
-        ], required=False)
+        rtabmap_wanted = True
+    if rtabmap_wanted:
+        try:
+            from ament_index_python.packages import get_package_share_directory
+            get_package_share_directory("rtabmap_slam")
+            rtabmap_ready = True
+        except Exception:
+            rtabmap_ready = False
+        if rtabmap_ready:
+            print(f"Launching RTAB-Map RGB-D SLAM (fresh DB, mapping-only; profile={args.compute_profile}, "
+                  f"detection_rate={profile['rtab_rate']} Hz)...")
+            _spawn("rtabmap", [
+                "ros2", "launch",
+                os.path.join(pkg_root, "launch", "slam_rtabmap.launch.py"),
+                "use_sim_time:=true", "publish_tf:=false", "fresh_db:=true",
+                f"detection_rate:={profile['rtab_rate']}",
+                f"range_max:={profile['range_max']}",
+            ], required=False)
 
     print("Autonomous 2-cycle stereo simulation running. Press Ctrl+C to stop.")
     try:

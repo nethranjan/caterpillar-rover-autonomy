@@ -22,7 +22,7 @@ import os
 from ament_index_python.packages import PackageNotFoundError, get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
-from launch.conditions import IfCondition
+from launch.conditions import IfCondition, UnlessCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
@@ -84,8 +84,15 @@ def generate_launch_description() -> LaunchDescription:
         "--Mem/IncrementalMemory", "true",
         "--Grid/FromDepth", "true",
         "--Grid/CellSize", "0.05",
-        "--Grid/MaxGroundHeight", "0.10",
+        "--Grid/MaxGroundHeight", "0.12",
         "--Grid/MaxObstacleHeight", "1.50",
+        "--Grid/ClusterRadius", "0.14",
+        "--Grid/MinClusterSize", "16",
+        "--Grid/NoiseFilteringRadius", "0.12",
+        "--Grid/NoiseFilteringMinNeighbors", "6",
+        "--Grid/FootprintLength", "0.90",
+        "--Grid/FootprintWidth", "0.62",
+        "--Grid/FootprintHeight", "0.55",
         "--Grid/RangeMax", range_max,
         "--RGBD/LinearUpdate", "0.05",
         "--RGBD/AngularUpdate", "0.05",
@@ -105,8 +112,19 @@ def generate_launch_description() -> LaunchDescription:
         ),
         DeclareLaunchArgument("detection_rate", default_value="5.0"),
         DeclareLaunchArgument("range_max", default_value="4.0"),
+        DeclareLaunchArgument("fresh_db", default_value="false"),
         DeclareLaunchArgument("viz", default_value="false"),
 
+        Node(
+            package="rtabmap_slam",
+            executable="rtabmap",
+            name="rtabmap",
+            output="screen",
+            parameters=[rgbd_params],
+            remappings=rgbd_remaps,
+            arguments=core_args + ["--delete_db_on_start"],
+            condition=IfCondition(LaunchConfiguration("fresh_db")),
+        ),
         Node(
             package="rtabmap_slam",
             executable="rtabmap",
@@ -118,6 +136,7 @@ def generate_launch_description() -> LaunchDescription:
                 core_args
                 + (["--delete_db_on_start"] if os.environ.get("ROVER_SLAM_FRESH") == "1" else [])
             ),
+            condition=UnlessCondition(LaunchConfiguration("fresh_db")),
         ),
         Node(
             package="rtabmap_viz",

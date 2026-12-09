@@ -429,6 +429,38 @@ class ThetaStarAdaptiveDwaNode(Node):
         # Keep the public callback name for route-memory compatibility.
         if self.grid_np is None or self.costmap is None:
             return []
+
+    def _smooth_path(self, pts: List[Tuple[float, float]]) -> List[Tuple[float, float]]:
+        """Apply Chaikin corner-rounding when smooth arcs stay strictly below lethal threshold."""
+        if len(pts) <= 2 or self.grid_np is None or self.costmap is None:
+            return pts
+        cur = list(pts)
+        for _ in range(2):
+            nxt = [cur[0]]
+            for a, b in zip(cur, cur[1:]):
+                p_q = (0.75 * a[0] + 0.25 * b[0], 0.75 * a[1] + 0.25 * b[1])
+                p_r = (0.25 * a[0] + 0.75 * b[0], 0.25 * a[1] + 0.75 * b[1])
+                nxt.append(p_q)
+                nxt.append(p_r)
+            nxt.append(cur[-1])
+            # Only keep smoothed polyline if no segment touches lethal (>=95) cells
+            res = self.costmap.info.resolution
+            h, w = self.grid_np.shape
+            ok = True
+            for p0, p1 in zip(nxt, nxt[1:]):
+                c0 = (max(0, min(w - 1, int(p0[0] / res))), max(0, min(h - 1, int(p0[1] / res))))
+                c1 = (max(0, min(w - 1, int(p1[0] / res))), max(0, min(h - 1, int(p1[1] / res))))
+                for cx, cy in line_cells(c0, c1):
+                    if not (0 <= cx < w and 0 <= cy < h) or int(self.grid_np[cy, cx]) >= 95:
+                        ok = False
+                        break
+                if not ok:
+                    break
+            if ok:
+                cur = nxt
+            else:
+                break
+        return cur
         now_s = self.get_clock().now().nanoseconds * 1e-9
         self._avoid_regions = [r for r in self._avoid_regions if r[2] > now_s]
         planning_grid = self.grid_np.copy()
@@ -448,7 +480,7 @@ class ThetaStarAdaptiveDwaNode(Node):
                 planning_grid[area] = np.maximum(planning_grid[area], 88)
         route = plan_route(planning_grid, self.costmap.info.resolution, start_xy, goal_xy)
         if route:
-            return route
+            return self._smooth_path(route)
         res = self.costmap.info.resolution
         h, w = planning_grid.shape
         gx_i = max(0, min(w - 1, math.floor(goal_xy[0] / res)))
@@ -469,7 +501,7 @@ class ThetaStarAdaptiveDwaNode(Node):
                 eff_goal = (g_cands[0][2], g_cands[0][3])
                 route = plan_route(planning_grid, res, start_xy, eff_goal)
                 if route:
-                    return route
+                    return self._smooth_path(route)
 
         sx_i = max(0, min(w - 1, math.floor(start_xy[0] / res)))
         sy_i = max(0, min(h - 1, math.floor(start_xy[1] / res)))
@@ -494,10 +526,42 @@ class ThetaStarAdaptiveDwaNode(Node):
             tried.append((px, py))
             route = plan_route(planning_grid, res, (px, py), eff_goal)
             if route:
-                return [start_xy] + route
+                return self._smooth_path([start_xy] + route)
             if len(tried) >= 4:
                 break
         return []
+
+    def _smooth_path(self, pts: List[Tuple[float, float]]) -> List[Tuple[float, float]]:
+        """Apply Chaikin corner-rounding when smooth arcs stay strictly below lethal threshold."""
+        if len(pts) <= 2 or self.grid_np is None or self.costmap is None:
+            return pts
+        cur = list(pts)
+        for _ in range(2):
+            nxt = [cur[0]]
+            for a, b in zip(cur, cur[1:]):
+                p_q = (0.75 * a[0] + 0.25 * b[0], 0.75 * a[1] + 0.25 * b[1])
+                p_r = (0.25 * a[0] + 0.75 * b[0], 0.25 * a[1] + 0.75 * b[1])
+                nxt.append(p_q)
+                nxt.append(p_r)
+            nxt.append(cur[-1])
+            # Only keep smoothed polyline if no segment touches lethal (>=95) cells
+            res = self.costmap.info.resolution
+            h, w = self.grid_np.shape
+            ok = True
+            for p0, p1 in zip(nxt, nxt[1:]):
+                c0 = (max(0, min(w - 1, int(p0[0] / res))), max(0, min(h - 1, int(p0[1] / res))))
+                c1 = (max(0, min(w - 1, int(p1[0] / res))), max(0, min(h - 1, int(p1[1] / res))))
+                for cx, cy in line_cells(c0, c1):
+                    if not (0 <= cx < w and 0 <= cy < h) or int(self.grid_np[cy, cx]) >= 95:
+                        ok = False
+                        break
+                if not ok:
+                    break
+            if ok:
+                cur = nxt
+            else:
+                break
+        return cur
 
     def _compute_torque_telemetry(self, cmd_vx: float, cmd_wz: float) -> dict:
         slope_boost = min(2.0, abs(math.sin(self.rover_pitch)) * 12.0)
@@ -849,7 +913,7 @@ class ThetaStarAdaptiveDwaNode(Node):
 
             step_limit = 101 if (escaping_fringe and step_i < 6) else 95
             blocked |= (c_step >= step_limit)
-            clear_pen += (c_step * 0.0110 + np.maximum(0.0, c_step - 50.0) * 0.060) * slip_clr_mult
+            clear_pen += (c_step * 0.0180 + np.maximum(0.0, c_step - 40.0) * 0.085) * slip_clr_mult
 
         # Terminal braking tail: a trajectory is admissible only if it can stop.
         bv, bw = v_flat.copy(), w_flat.copy()
@@ -935,15 +999,15 @@ class ThetaStarAdaptiveDwaNode(Node):
         rem_dist = np.hypot(tx - px, ty - py)
         tgt_brg = np.arctan2(ty - py, tx - px)
         end_heading = np.abs(np.arctan2(np.sin(tgt_brg - pyaw), np.cos(tgt_brg - pyaw)))
-        # Side & front ToF clearance bias + approved wide-gap centering bias
+        # Side & front ToF comfortable clearance bias + approved wide-gap centering bias
         tof_bias = np.zeros_like(w_flat)
-        if tof_l < 0.65:
-            tof_bias -= (0.65 - tof_l) * 1.6 * np.maximum(0.0, w_flat)
-        if tof_r < 0.65:
-            tof_bias -= (0.65 - tof_r) * 1.6 * np.maximum(0.0, -w_flat)
-        if front_tof_min < 1.65 and abs(tof_fl - tof_fr) > 0.12:
+        if tof_l < 0.85:
+            tof_bias -= (0.85 - tof_l) * 1.8 * np.maximum(0.0, w_flat)
+        if tof_r < 0.85:
+            tof_bias -= (0.85 - tof_r) * 1.8 * np.maximum(0.0, -w_flat)
+        if front_tof_min < 2.05 and abs(tof_fl - tof_fr) > 0.10:
             steer_dir = 1.0 if tof_fl > tof_fr else -1.0
-            tof_bias += 0.34 * steer_dir * w_flat
+            tof_bias += 0.42 * steer_dir * w_flat
         gap = getattr(self, "approved_gap", None)
         eff_heading = end_heading
         if gap is not None:
@@ -958,9 +1022,9 @@ class ThetaStarAdaptiveDwaNode(Node):
                     tof_bias += 0.65 * (np.hypot(gx_g - rx, gy_g - ry) - np.hypot(gx_g - px, gy_g - py))
 
         scores = (
-            -2.6 * rem_dist
+            -2.4 * rem_dist
             - 1.15 * eff_heading
-            + 1.25 * v_flat
+            + 1.15 * v_flat
             - clear_pen
             - 0.22 * np.abs(w_flat - prev_w)
             + tof_bias
@@ -1331,22 +1395,32 @@ class ThetaStarAdaptiveDwaNode(Node):
         self.route_status_pub.publish(msg)
 
     def _path_is_blocked(self, pts: List[Tuple[float, float]], rx: float, ry: float) -> bool:
-        """Check segments within 3.2 m ahead for newly mapped obstacles (zero-copy cell walk)."""
+        """Check segments up to 4.0 m ahead for lethal blocks or close obstacle encroachment."""
         if len(pts) < 2 or self.costmap is None or self.grid_np is None:
             return False
         res = self.costmap.info.resolution
         h, w = self.grid_np.shape
         grid = self.grid_np
+        near_high_cost = 0
         for i in range(len(pts) - 1):
             ax, ay = pts[i]
             bx, by = pts[i + 1]
-            if min(math.hypot(ax - rx, ay - ry), math.hypot(bx - rx, by - ry)) > 3.2:
+            seg_d = min(math.hypot(ax - rx, ay - ry), math.hypot(bx - rx, by - ry))
+            if seg_d > 4.0:
                 continue
             c0 = (max(0, min(w - 1, int(ax / res))), max(0, min(h - 1, int(ay / res))))
             c1 = (max(0, min(w - 1, int(bx / res))), max(0, min(h - 1, int(by / res))))
             for cx, cy in line_cells(c0, c1):
-                if not (0 <= cx < w and 0 <= cy < h) or int(grid[cy, cx]) >= 95:
+                if not (0 <= cx < w and 0 <= cy < h):
                     return True
+                val = int(grid[cy, cx])
+                if val >= 95:
+                    return True
+                cell_d = math.hypot((cx + 0.5) * res - rx, (cy + 0.5) * res - ry)
+                if 0.65 <= cell_d <= 3.5 and val >= 80:
+                    near_high_cost += 1
+                    if near_high_cost >= 2:
+                        return True
         return False
 
     @staticmethod
@@ -1655,7 +1729,7 @@ class ThetaStarAdaptiveDwaNode(Node):
             if self._cached_path:
                 _, _, cte_prev = self._polyline_lookahead(self._cached_path, rx, ry, 0.8)
             must_replan = len(self._cached_path) < 2 or path_blocked or goal_moved or cte_prev > 0.70
-            periodic_check = (not must_replan) and (self._plan_tick % 40 == 0)
+            periodic_check = (not must_replan) and (self._plan_tick % 18 == 0)
             failed_goal_same = (
                 self._failed_plan_goal is not None
                 and math.hypot(gx - self._failed_plan_goal[0], gy - self._failed_plan_goal[1]) <= 0.25
@@ -1672,23 +1746,23 @@ class ThetaStarAdaptiveDwaNode(Node):
                     self._failed_plan_goal = None
                 accept_cand = bool(cand_path) and must_replan
                 if periodic_check and len(cand_path) >= 2:
-                    # Corridor hysteresis: compare remaining length from current pose, and never snap >75 deg off heading.
+                    # Prefer meaningfully safer/lower-cost corridor ahead before getting close to obstacles.
                     near_i = min(range(len(self._cached_path)), key=lambda k: math.hypot(self._cached_path[k][0] - rx, self._cached_path[k][1] - ry))
                     rem_pts = [(rx, ry)] + self._cached_path[near_i:]
-                    cur_len = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(rem_pts, rem_pts[1:]))
-                    cand_len = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(cand_path, cand_path[1:]))
-                    c_la, _, _ = self._polyline_lookahead(cand_path, rx, ry, 0.85)
+                    cur_cost = sum(line_cost(self.grid_np, a, b) for a, b in zip(rem_pts, rem_pts[1:]))
+                    cand_cost = sum(line_cost(self.grid_np, a, b) for a, b in zip(cand_path, cand_path[1:]))
+                    c_la, _, _ = self._polyline_lookahead(cand_path, rx, ry, 0.95)
                     c_err = abs(normalize_angle(math.atan2(c_la[1] - ry, c_la[0] - rx) - ryaw))
-                    accept_cand = (cand_len < 0.72 * max(0.5, cur_len)) and (c_err < math.radians(75.0))
-                if accept_cand or (must_replan and not self._cached_path):
+                    accept_cand = (cand_cost < 0.85 * max(0.5, cur_cost)) and (c_err < math.radians(65.0))
+                if accept_cand and cand_path:
                     self._cached_path = cand_path
                     self._cached_plan_goal = (gx, gy)
                     if self.route_memory.active_recorder is not None:
                         self.route_memory.active_recorder.set_planned_path(
                             self._cached_path, planning_ms=plan_ms, is_replan=bool(path_blocked)
                         )
-                elif must_replan and path_blocked and not cand_path:
-                    # Drop blocked stale path so local DWA/escape drives clear instead of chasing dead waypoints
+                elif must_replan and not cand_path:
+                    # Drop stale path when blocked/unreachable so DWA drives clear instead of chasing dead waypoints
                     self._cached_path = []
             self._plan_tick += 1
             path_pts = self._cached_path
@@ -1698,7 +1772,7 @@ class ThetaStarAdaptiveDwaNode(Node):
                 speed_override = min(self.speed_limit, 0.28)
             else:
                 self._publish_path_msg(path_pts, self.path_pub)
-                lookahead = 1.05 if self.actual_vx > 0.48 else 0.75
+                lookahead = 1.30 if self.actual_vx > 0.42 else 0.95
                 target, wp_idx, _ = self._polyline_lookahead(path_pts, rx, ry, lookahead)
             if (now_s - self._last_route_status_s) >= 0.50 and self._active_segment_cfg is not None:
                 self._last_route_status_s = now_s
