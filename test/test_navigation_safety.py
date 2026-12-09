@@ -113,7 +113,7 @@ def controller(grid, pose=(1., 1., 0.)):
         _escape_vw=(0.,0.), rover_pitch=0., torque_profile='HIGH_SPEED_CRUISE',
         sharp_min_fl=.8, sharp_min_fr=.8, crater_max_cl=.22, crater_max_cr=.22,
         get_clock=lambda: SimpleNamespace(now=lambda:SimpleNamespace(nanoseconds=10_000_000_000)))
-    for name in ('_point_cost','_sample_grid_batch','_motion_safe','_ramp_cmd','_adaptive_dwa','_rear_clear','_pivot_clear'):
+    for name in ('_point_cost','_sample_grid_batch','_motion_safe','_ramp_cmd','_adaptive_dwa','_rear_clear','_pivot_clear','_wall_escape_cmd'):
         setattr(obj,name,MethodType(getattr(ThetaStarAdaptiveDwaNode,name),obj))
     return obj
 
@@ -389,6 +389,29 @@ class ProductionSafetyTests(unittest.TestCase):
         self.assertFalse(published[0]["camera_ok"])
         self.assertTrue(published[0]["tof_ok"])
         self.assertEqual(published[0]["perception_mode"], "TOF_ONLY_FALLBACK")
+
+    def test_wall_band_escape_turns_away_from_boundary(self):
+        # The rover can be squeezed into the priced boundary band by a boulder
+        # detour. Every DWA arc then starts in high cost and it freezes against
+        # the wall; a bounded slow inward maneuver must break the deadlock.
+        grid = np.zeros((100, 180), np.int8)
+        stuck = controller(grid, pose=(3.70, 4.88, math.pi / 2.0))  # facing north wall
+        cmd = stuck._wall_escape_cmd(10_000_000_000, 3.70, 4.88, math.pi / 2.0)
+        self.assertIsNotNone(cmd)
+        # North wall is behind/above; it must rotate away (negative yaw) before
+        # driving inward, and never command a forward lunge into the wall.
+        self.assertEqual(cmd.linear.x, 0.0)
+        self.assertLess(cmd.angular.z, -0.20)
+        # Open ground in the arena centre is left to the normal planner.
+        free = controller(grid, pose=(4.50, 2.50, 0.0))
+        self.assertIsNone(free._wall_escape_cmd(10_000_000_000, 4.50, 2.50, 0.0))
+        # Once the escape window opens it keeps nudging inward even after the
+        # rover has just left the outermost band, so it cannot oscillate.
+        free._wall_escape_dir = (-1.0, 0.0)
+        free._wall_escape_until_ns = 12_000_000_000
+        cmd2 = free._wall_escape_cmd(11_000_000_000, 8.20, 2.50, math.pi)
+        self.assertIsNotNone(cmd2)
+        self.assertGreater(cmd2.linear.x, 0.0)
 
     def test_pre_entry_dump_align_and_reverse_entry(self):
         grid = np.zeros((100, 180), np.int8)

@@ -999,6 +999,64 @@ class ThetaStarAdaptiveDwaNode(Node):
         cmd.linear.x, cmd.angular.z = v, w
         return cmd
 
+    def _wall_escape_cmd(self, now_ns: int, rx: float, ry: float, ryaw: float) -> Optional[Twist]:
+        """Escape the arena boundary band if inflation trapped the rover there.
+
+        The hard wall cells are dilated only by ``wall_margin_m`` while the ESDF
+        starts pricing obstacles 0.85 m in. If a boulder detour squeezes the rover
+        into that boundary band, every sampled DWA arc can begin in high cost and
+        the rover freezes against the wall. Moving slowly toward the arena
+        interior is always away from the boundary, so this bounded recovery is
+        safe even when the footprint samples are priced.
+        """
+        if self.costmap is None:
+            return None
+        res = float(self.costmap.info.resolution)
+        w_m = float(getattr(self.costmap.info, "width", 0) or 0) * res
+        h_m = float(getattr(self.costmap.info, "height", 0) or 0) * res
+        if w_m <= 0.0 or h_m <= 0.0:
+            grid = getattr(self, "grid_np", None)
+            if grid is None:
+                return None
+            h_m, w_m = float(grid.shape[0]) * res, float(grid.shape[1]) * res
+        band = 0.58
+        ux = uy = 0.0
+        if rx < band:
+            ux = 1.0
+        elif rx > w_m - band:
+            ux = -1.0
+        if ry < band:
+            uy = 1.0
+        elif ry > h_m - band:
+            uy = -1.0
+        if ux != 0.0 or uy != 0.0:
+            self._wall_escape_dir = (ux, uy)
+            self._wall_escape_until_ns = now_ns + int(2.5e9)
+        if now_ns >= getattr(self, "_wall_escape_until_ns", 0):
+            return None
+        ux, uy = getattr(self, "_wall_escape_dir", (0.0, 0.0))
+        if ux == 0.0 and uy == 0.0:
+            return None
+        err = normalize_angle(math.atan2(uy, ux) - ryaw)
+        cmd = Twist()
+        if abs(err) > 0.45:
+            w = max(-1.1, min(1.1, 1.8 * err))
+            v = 0.0
+        else:
+            front = min(
+                float(getattr(self, "tof_min_fl", 4.0)),
+                float(getattr(self, "tof_min_fr", 4.0)),
+                float(getattr(self, "sharp_min_fl", 4.0)),
+                float(getattr(self, "sharp_min_fr", 4.0)),
+            )
+            v = 0.18 if front > 0.30 else 0.0
+            w = max(-0.9, min(0.9, 1.5 * err))
+            if v == 0.0 and abs(w) < 0.15:
+                w = 0.7 if getattr(self, "tof_min_left", 2.0) >= getattr(self, "tof_min_right", 2.0) else -0.7
+        v, w = self._ramp_cmd(v, w)
+        cmd.linear.x, cmd.angular.z = v, w
+        return cmd
+
     def _pre_entry_align_cmd(self, target_xy: Tuple[float, float], target_yaw: float) -> Twist:
         """Align rover pose and heading outside the Construction Zone before backing in to dump."""
         cmd = Twist()
@@ -1367,6 +1425,18 @@ class ThetaStarAdaptiveDwaNode(Node):
 
         rx, ry, ryaw = self.rover_world
         gx, gy = self.goal_world
+
+        # Boundary-band escape (see _wall_escape_cmd). Never during the dig
+        # plunge, when the conveyor is down and lateral motion is unsafe.
+        if self.torque_profile != "DIG_HIGH_TORQUE":
+            wall_cmd = self._wall_escape_cmd(now_ns, rx, ry, ryaw)
+            if wall_cmd is not None:
+                self.cmd_pub.publish(wall_cmd)
+                tel = self._compute_torque_telemetry(wall_cmd.linear.x, wall_cmd.angular.z)
+                s = String()
+                s.data = json.dumps(tel)
+                self.torque_pub.publish(s)
+                return
 
         if self.torque_profile == "PRE_ENTRY_ALIGN":
             tgt_yaw = self.goal_yaw if getattr(self, "goal_yaw", None) is not None else math.atan2(ry - gy, rx - gx)

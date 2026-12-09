@@ -652,9 +652,19 @@ class MissionStateMachineNode(Node):
                 self._progress_xy = (rx, ry)
                 self._progress_t_ns = now_ns
             elif (now_ns - self._progress_t_ns) * 1e-9 > 9.0:
-                self._recovery_offset_y = -0.65 if self._recovery_offset_y >= 0.0 else 0.65
+                # Pick the lateral detour toward the arena centre rather than
+                # alternating blindly; then re-plan the return staging point so
+                # the detour actually changes the commanded goal.
+                new_off = -0.65 if ry > 2.50 else 0.65
+                if abs(new_off - self._recovery_offset_y) < 1e-3:
+                    new_off = -new_off
+                self._recovery_offset_y = new_off
+                self._stage_xy = None
                 self._progress_t_ns = now_ns
-                self.get_logger().warn(f"Progress watchdog triggered; shifting target y by {self._recovery_offset_y:+.2f}m")
+                self.get_logger().warn(
+                    f"Progress watchdog triggered at ({rx:.2f},{ry:.2f}); "
+                    f"shifting target y by {self._recovery_offset_y:+.2f}m and re-planning"
+                )
 
         # Cycle 1 explores and chooses the best path dynamically; Cycle 2+ reuses the stored Cycle 1 corridor.
         strip_shift = 0.12 * ((self.cycle - 1) % 3)
