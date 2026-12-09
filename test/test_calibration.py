@@ -1,5 +1,6 @@
 """Calibration math and fusion-weight regressions (no hardware, no ROS spin)."""
 import pathlib
+import os
 import sys
 import unittest
 
@@ -26,6 +27,7 @@ from stereo_calibration_tool import (  # noqa: E402
 )
 from obstacle_gap_mapper import _apply_tof_calibration  # noqa: E402
 from navigation_core import PlanarEKF  # noqa: E402
+from encoder_odometry_node import _calibrated_wheel_radius  # noqa: E402
 
 
 def _good_cfg() -> dict:
@@ -171,6 +173,24 @@ class SensorCalibrationTests(unittest.TestCase):
         # Uncalibrated sensors pass through untouched.
         out2 = _apply_tof_calibration(cal, "rear", ranges)
         np.testing.assert_allclose(out2, ranges)
+
+    def test_encoder_uses_calibrated_radius_only_when_trusted(self):
+        import tempfile
+        cfg = default_calibration()
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "sensor_calibration.yaml")
+            # Uncalibrated -> no substitution.
+            save_calibration(cfg, path)
+            self.assertIsNone(_calibrated_wheel_radius(path))
+            # Calibrated odom with a plausible radius -> accepted.
+            cfg["is_calibrated"] = True
+            cfg["odom"] = {"scale": 1.04, "wheel_radius_m": 0.078, "rms_m": 0.0, "samples": 42}
+            save_calibration(cfg, path)
+            self.assertAlmostEqual(_calibrated_wheel_radius(path), 0.078, places=6)
+            # Implausible radius -> rejected.
+            cfg["odom"]["wheel_radius_m"] = 1.5
+            save_calibration(cfg, path)
+            self.assertIsNone(_calibrated_wheel_radius(path))
 
     def test_odom_scale_from_paths(self):
         self.assertAlmostEqual(odom_scale_from_paths(5.0, 5.5), 1.1)

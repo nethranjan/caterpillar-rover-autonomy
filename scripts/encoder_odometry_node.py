@@ -17,8 +17,11 @@ Publishes:
 
 import json
 import math
+import os
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
+
+import yaml
 
 try:
     import rclpy
@@ -41,6 +44,22 @@ except ImportError:
 def normalize_angle(angle: float) -> float:
     """Wrap angle to [-pi, pi]."""
     return math.atan2(math.sin(angle), math.cos(angle))
+
+
+def _calibrated_wheel_radius(path: str) -> Optional[float]:
+    """Read a tape-calibrated wheel radius from sensor_calibration.yaml."""
+    if not path or not os.path.exists(path):
+        return None
+    try:
+        with open(path, "r") as f:
+            cfg = yaml.safe_load(f) or {}
+    except Exception:
+        return None
+    odom = cfg.get("odom", {})
+    if not cfg.get("is_calibrated", False) or int(odom.get("samples", 0)) <= 0:
+        return None
+    radius = float(odom.get("wheel_radius_m", 0.0))
+    return radius if 0.02 <= radius <= 0.30 else None
 
 
 @dataclass
@@ -277,6 +296,11 @@ if _HAS_ROS:
             super().__init__("encoder_odometry_node")
 
             self.declare_parameter("wheel_radius_m", 0.0)
+            self.declare_parameter(
+                "sensor_calibration_file",
+                os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                             "config", "sensor_calibration.yaml"),
+            )
             self.declare_parameter("counts_per_rev", 0)
             self.declare_parameter("counts_per_rev_wheels", [0, 0, 0, 0])
             self.declare_parameter("gear_ratio", 1.0)
@@ -299,8 +323,21 @@ if _HAS_ROS:
             if all(v <= 0 for v in cpr_list) and cpr_scalar > 0:
                 cpr_list = [cpr_scalar] * 4
 
+            wheel_radius = float(self.get_parameter("wheel_radius_m").value)
+            if wheel_radius <= 0.0:
+                # A tape-calibrated wheel radius may stand in for an unset
+                # parameter, but only when the calibration actually ran. This
+                # keeps the "uncalibrated" safety gate intact otherwise.
+                calib_radius = _calibrated_wheel_radius(
+                    str(self.get_parameter("sensor_calibration_file").value)
+                )
+                if calib_radius is not None:
+                    wheel_radius = calib_radius
+                    self.get_logger().info(
+                        f"Using calibrated wheel_radius_m={wheel_radius:.4f} from sensor_calibration.yaml"
+                    )
             cfg = OdometryConfig(
-                wheel_radius_m=float(self.get_parameter("wheel_radius_m").value),
+                wheel_radius_m=wheel_radius,
                 counts_per_rev=cpr_list,
                 gear_ratio=float(self.get_parameter("gear_ratio").value),
                 track_width_m=float(self.get_parameter("track_width_m").value),
