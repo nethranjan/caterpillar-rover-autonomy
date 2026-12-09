@@ -1058,6 +1058,71 @@ class ThetaStarAdaptiveDwaNode(Node):
         cmd.linear.x, cmd.angular.z = v, w
         return cmd
 
+    def _stuck_escape_cmd(
+        self, now_ns: int, rx: float, ry: float, ryaw: float, gx: float, gy: float
+    ) -> Optional[Twist]:
+        """Bounded recovery when a forward command produces no motion.
+
+        A boulder/crater pocket can leave the DWA with only zero-progress arcs
+        even though the goal is far away: the rover sits still while the FSM
+        watchdog keeps nudging the target. Detect commanded-but-not-moving and
+        perform one short turn (toward the larger side clearance), then a slow
+        reverse if the rear hopper is clear. The maneuver is bounded and only
+        runs during cruise phases, never with the conveyor down.
+        """
+        if self.grid_np is None or math.hypot(gx - rx, gy - ry) < 0.55:
+            return None
+        # Only when we actually asked to move but the chassis did not.
+        last_v = abs(float(getattr(self, "_last_cmd", (0.0, 0.0))[0]))
+        actual_v = abs(float(getattr(self, "actual_vx", 0.0)))
+        if last_v < 0.05 or actual_v > 0.04:
+            self._stuck_ref_xy = (rx, ry)
+            self._stuck_ref_s = now_ns * 1e-9
+            return None
+        now_s = now_ns * 1e-9
+        prev = getattr(self, "_stuck_ref_xy", None)
+        if prev is None:
+            self._stuck_ref_xy = (rx, ry)
+            self._stuck_ref_s = now_s
+            return None
+        if math.hypot(rx - prev[0], ry - prev[1]) > 0.20:
+            self._stuck_ref_xy = (rx, ry)
+            self._stuck_ref_s = now_s
+            self._stuck_until_ns = 0
+            return None
+        if now_ns >= int(getattr(self, "_stuck_until_ns", 0)):
+            ref_s = float(getattr(self, "_stuck_ref_s", now_s))
+            if now_s - ref_s < 6.5:
+                return None
+            left = min(
+                float(getattr(self, "tof_min_left", 2.0)),
+                float(getattr(self, "sharp_min_fl", 2.0)),
+            )
+            right = min(
+                float(getattr(self, "tof_min_right", 2.0)),
+                float(getattr(self, "sharp_min_fr", 2.0)),
+            )
+            self._stuck_turn = 1.0 if left >= right else -1.0
+            self._stuck_until_ns = now_ns + int(1.6e9)
+            self._stuck_ref_xy = (rx, ry)
+            self._stuck_ref_s = now_s
+        sign = float(getattr(self, "_stuck_turn", 1.0))
+        target_w = 0.95 * sign
+        if not self._pivot_clear(rx, ry, ryaw, target_w, thresh=100):
+            target_w = -target_w
+            if not self._pivot_clear(rx, ry, ryaw, target_w, thresh=100):
+                return None
+        elapsed = 1.6 - (int(getattr(self, "_stuck_until_ns", 0)) - now_ns) * 1e-9
+        v = -0.13 if (elapsed > 0.55 and self._rear_clear(rx, ry, ryaw)) else 0.0
+        v, w = self._ramp_cmd(v, target_w)
+        if abs(w) < 0.20 and abs(target_w) > 0.50:
+            # The arc sampler can reject a standing turn; this bounded pivot was
+            # already checked against the lethal cells above.
+            v, w = 0.0, 0.60 * math.copysign(1.0, target_w)
+        cmd = Twist()
+        cmd.linear.x, cmd.angular.z = v, w
+        return cmd
+
     def _pre_entry_align_cmd(self, target_xy: Tuple[float, float], target_yaw: float) -> Twist:
         """Align rover pose and heading outside the Construction Zone before backing in to dump."""
         cmd = Twist()
@@ -1434,6 +1499,18 @@ class ThetaStarAdaptiveDwaNode(Node):
             if wall_cmd is not None:
                 self.cmd_pub.publish(wall_cmd)
                 tel = self._compute_torque_telemetry(wall_cmd.linear.x, wall_cmd.angular.z)
+                s = String()
+                s.data = json.dumps(tel)
+                self.torque_pub.publish(s)
+                return
+
+        if self.torque_profile in (
+            "HIGH_SPEED_CRUISE", "START_HIGH_TORQUE", "LOADED_START_HIGH_TORQUE"
+        ):
+            stuck_cmd = self._stuck_escape_cmd(now_ns, rx, ry, ryaw, gx, gy)
+            if stuck_cmd is not None:
+                self.cmd_pub.publish(stuck_cmd)
+                tel = self._compute_torque_telemetry(stuck_cmd.linear.x, stuck_cmd.angular.z)
                 s = String()
                 s.data = json.dumps(tel)
                 self.torque_pub.publish(s)

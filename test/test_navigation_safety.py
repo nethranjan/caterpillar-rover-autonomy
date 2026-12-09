@@ -113,7 +113,7 @@ def controller(grid, pose=(1., 1., 0.)):
         _escape_vw=(0.,0.), rover_pitch=0., torque_profile='HIGH_SPEED_CRUISE',
         sharp_min_fl=.8, sharp_min_fr=.8, crater_max_cl=.22, crater_max_cr=.22,
         get_clock=lambda: SimpleNamespace(now=lambda:SimpleNamespace(nanoseconds=10_000_000_000)))
-    for name in ('_point_cost','_sample_grid_batch','_motion_safe','_ramp_cmd','_adaptive_dwa','_rear_clear','_pivot_clear','_wall_escape_cmd'):
+    for name in ('_point_cost','_sample_grid_batch','_motion_safe','_ramp_cmd','_adaptive_dwa','_rear_clear','_pivot_clear','_wall_escape_cmd','_stuck_escape_cmd'):
         setattr(obj,name,MethodType(getattr(ThetaStarAdaptiveDwaNode,name),obj))
     return obj
 
@@ -389,6 +389,30 @@ class ProductionSafetyTests(unittest.TestCase):
         self.assertFalse(published[0]["camera_ok"])
         self.assertTrue(published[0]["tof_ok"])
         self.assertEqual(published[0]["perception_mode"], "TOF_ONLY_FALLBACK")
+
+    def test_stuck_escape_breaks_commanded_but_not_moving(self):
+        # A boulder/crater pocket can leave every DWA arc with zero progress while
+        # the FSM keeps nudging the target. A commanded-but-not-moving rover must
+        # get one bounded turn, and a moving rover must never be disturbed.
+        grid = np.zeros((100, 180), np.int8)
+        obj = controller(grid, pose=(3.96, 2.06, 0.0))
+        obj.actual_vx = 0.0
+        obj._last_cmd = (0.30, 0.0)
+        now = 10_000_000_000
+        self.assertIsNone(obj._stuck_escape_cmd(now, 3.96, 2.06, 0.0, 2.14, 0.90))
+        cmd = obj._stuck_escape_cmd(now + int(7.0e9), 3.96, 2.06, 0.0, 2.14, 0.90)
+        self.assertIsNotNone(cmd)
+        self.assertGreater(abs(cmd.angular.z), 0.20)
+        # A rover that is actually moving is left alone.
+        moving = controller(grid, pose=(3.96, 2.06, 0.0))
+        moving.actual_vx = 0.30
+        moving._last_cmd = (0.30, 0.0)
+        self.assertIsNone(moving._stuck_escape_cmd(now, 3.96, 2.06, 0.0, 2.14, 0.90))
+        # A deliberate stop (zero commanded speed) is not a stall.
+        stopped = controller(grid, pose=(3.96, 2.06, 0.0))
+        stopped.actual_vx = 0.0
+        stopped._last_cmd = (0.0, 0.0)
+        self.assertIsNone(stopped._stuck_escape_cmd(now, 3.96, 2.06, 0.0, 2.14, 0.90))
 
     def test_wall_band_escape_turns_away_from_boundary(self):
         # The rover can be squeezed into the priced boundary band by a boulder
