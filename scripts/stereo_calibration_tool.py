@@ -484,6 +484,8 @@ def capture_live_pairs(
     rows: int = 6,
     aruco_dict_name: str = "DICT_6X6_250",
     require_board: bool = False,
+    rotate_left_180: bool = False,
+    rotate_right_180: bool = False,
 ) -> Tuple[List[np.ndarray], List[np.ndarray]]:
     cap_l = cv2.VideoCapture(left_dev, cv2.CAP_V4L2)
     cap_r = cv2.VideoCapture(right_dev, cv2.CAP_V4L2)
@@ -527,6 +529,10 @@ def capture_live_pairs(
             ok2, f2 = cap_r.retrieve()
             if not (ok1 and ok2):
                 continue
+            if rotate_left_180:
+                f1 = cv2.rotate(f1, cv2.ROTATE_180)
+            if rotate_right_180:
+                f2 = cv2.rotate(f2, cv2.ROTATE_180)
             g1 = cv2.cvtColor(f1, cv2.COLOR_BGR2GRAY) if f1.ndim == 3 else f1
             g2 = cv2.cvtColor(f2, cv2.COLOR_BGR2GRAY) if f2.ndim == 3 else f2
             s = min(float(cv2.Laplacian(g1, cv2.CV_64F).var()), float(cv2.Laplacian(g2, cv2.CV_64F).var()))
@@ -543,6 +549,10 @@ def capture_live_pairs(
             if not (ok_l and ok_r):
                 time.sleep(0.02)
                 continue
+            if rotate_left_180:
+                fl = cv2.rotate(fl, cv2.ROTATE_180)
+            if rotate_right_180:
+                fr = cv2.rotate(fr, cv2.ROTATE_180)
             gl = cv2.cvtColor(fl, cv2.COLOR_BGR2GRAY) if fl.ndim == 3 else fl
             gr = cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY) if fr.ndim == 3 else fr
             sharp = min(float(cv2.Laplacian(gl, cv2.CV_64F).var()), float(cv2.Laplacian(gr, cv2.CV_64F).var()))
@@ -580,7 +590,14 @@ def capture_live_pairs(
                         if save_dir:
                             cv2.imwrite(os.path.join(save_dir, f"left_{idx:03d}.png"), b_gl)
                             cv2.imwrite(os.path.join(save_dir, f"right_{idx:03d}.png"), b_gr)
-                        print(f"[CAP] Saved pair {idx}/{count} (sharp={b_s:.1f}, sat={b_sat*100:.2f}%)")
+                        print(f"[CAP] Saved pair {idx}/{count} ({count - idx} remaining | sharp={b_s:.1f}, sat={b_sat*100:.2f}%)", flush=True)
+                    else:
+                        reason = []
+                        if b_sat >= 0.03:
+                            reason.append(f"glare/sat={b_sat*100:.2f}%")
+                        if not ok_board:
+                            reason.append("board not seen in both cameras")
+                        print(f"[SKIP] {len(pairs_l)}/{count} ({count - len(pairs_l)} remaining) | {', '.join(reason)}", flush=True)
                 last_cap_t = now
                 still_streak = 0
             elif key == ord("a"):
@@ -599,8 +616,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Real-World OV9281 Stereo Camera Calibrator")
     parser.add_argument("--left-glob", default="", help="Glob path for saved left chessboard images")
     parser.add_argument("--right-glob", default="", help="Glob path for saved right chessboard images")
-    parser.add_argument("--left-dev", default="/dev/video0", help="Left V4L2 device")
-    parser.add_argument("--right-dev", default="/dev/video2", help="Right V4L2 device")
+    parser.add_argument("--left-dev", default="/dev/video4", help="Left V4L2 device (index 2)")
+    parser.add_argument("--right-dev", default="/dev/video2", help="Right V4L2 device (index 1)")
+    parser.add_argument("--rotate-left-180", action=argparse.BooleanOptionalAction, default=True,
+                        help="Rotate left camera (/dev/video4) 180 deg during live capture (default: enabled)")
+    parser.add_argument("--rotate-right-180", action=argparse.BooleanOptionalAction, default=True,
+                        help="Rotate right camera (/dev/video2) 180 deg during live capture (default: enabled)")
     parser.add_argument("--width", type=int, default=1280)
     parser.add_argument("--height", type=int, default=720)
     parser.add_argument("--cols", type=int, default=9, help="Inner chessboard columns")
@@ -668,6 +689,7 @@ def main() -> None:
             args.left_dev, args.right_dev, args.width, args.height, args.pairs,
             args.exposure, not args.no_auto, args.gain, args.burst, args.headless,
             args.save_dir, args.board, args.cols, args.rows, args.aruco_dict, args.require_board,
+            rotate_left_180=args.rotate_left_180, rotate_right_180=args.rotate_right_180,
         )
 
     if args.board == "charuco":
@@ -685,6 +707,10 @@ def main() -> None:
         print("[CALIB] Quality gate failed: " + "; ".join(msgs))
         print("[CALIB] Re-capture with better coverage/lighting, or pass --force to override.")
         raise SystemExit(2)
+    calib["rotate_left_180"] = bool(args.rotate_left_180)
+    calib["rotate_right_180"] = bool(args.rotate_right_180)
+    calib["left_device"] = str(args.left_dev)
+    calib["right_device"] = str(args.right_dev)
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w") as f:
         yaml.safe_dump(calib, f, sort_keys=False)

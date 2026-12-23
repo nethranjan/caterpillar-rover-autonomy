@@ -208,6 +208,10 @@ def main() -> int:
     ap.add_argument("--calib", default=default_calib, help="Path to stereo calibration YAML")
     ap.add_argument("--left-dev", default="auto", help="Left camera device/index (e.g. /dev/video4 or 4)")
     ap.add_argument("--right-dev", default="auto", help="Right camera device/index (e.g. /dev/video2 or 2)")
+    ap.add_argument("--rotate-left-180", action=argparse.BooleanOptionalAction, default=None,
+                    help="Rotate left camera 180 deg (default: read from calib YAML, else False)")
+    ap.add_argument("--rotate-right-180", action=argparse.BooleanOptionalAction, default=None,
+                    help="Rotate right camera 180 deg (default: read from calib YAML, else False)")
     ap.add_argument("--width", type=int, default=1280, help="Capture width")
     ap.add_argument("--height", type=int, default=720, help="Capture height")
     ap.add_argument("--proc-width", type=int, default=640, help="Processing/display width per eye")
@@ -227,47 +231,53 @@ def main() -> int:
     ap.add_argument("--out-preview", default="stereo_ui_preview.png", help="Output path for --smoke-test preview")
     args = ap.parse_args()
 
-    # Resolve devices cleanly (explicitly avoiding built-in laptop webcam)
-    if args.left_dev == "auto" or args.right_dev == "auto":
-        detected = detect_ov9281_devices()
-        if len(detected) < 2:
-            raise RuntimeError(
-                f"Expected 2 OV9281 cameras, found {detected}. "
-                "Pass --left-dev and --right-dev explicitly."
-            )
-        # Confirmed mapping from calib_runs/20261219_091530/device_mapping.yaml:
-        # /dev/video4 = LEFT, /dev/video2 = RIGHT (when both are present)
-        if args.left_dev == "auto" and args.right_dev == "auto":
-            if "/dev/video4" in detected and "/dev/video2" in detected:
-                left_dev, right_dev = "/dev/video4", "/dev/video2"
-            else:
-                left_dev, right_dev = detected[1], detected[0]
-        elif args.right_dev == "auto":
-            left_dev = parse_device(args.left_dev)
-            right_dev = next((d for d in detected if d != str(left_dev)), detected[0])
-        else:
-            right_dev = parse_device(args.right_dev)
-            left_dev = next((d for d in detected if d != str(right_dev)), detected[0])
-    else:
-        left_dev = parse_device(args.left_dev)
-        right_dev = parse_device(args.right_dev)
-
     with open(args.calib, "r") as f:
         calib = yaml.safe_load(f)
     if not calib.get("is_calibrated", False):
         print(f"[WARN] {args.calib} has is_calibrated=false!")
 
+    # Resolve devices cleanly (preferring saved calib YAML mapping, avoiding built-in laptop webcam)
+    if args.left_dev == "auto" or args.right_dev == "auto":
+        detected = detect_ov9281_devices()
+        yaml_l = str(calib.get("left_device", "")).strip()
+        yaml_r = str(calib.get("right_device", "")).strip()
+        if len(detected) < 2 and not (yaml_l and yaml_r):
+            raise RuntimeError(
+                f"Expected 2 OV9281 cameras, found {detected}. "
+                "Pass --left-dev and --right-dev explicitly."
+            )
+        if args.left_dev == "auto" and args.right_dev == "auto":
+            if yaml_l in detected and yaml_r in detected and yaml_l != yaml_r:
+                left_dev, right_dev = yaml_l, yaml_r
+            elif "/dev/video4" in detected and "/dev/video2" in detected:
+                left_dev, right_dev = "/dev/video4", "/dev/video2"
+            else:
+                left_dev, right_dev = detected[1], detected[0]
+        elif args.right_dev == "auto":
+            left_dev = parse_device(args.left_dev)
+            right_dev = next((d for d in detected if d != str(left_dev)), yaml_r or detected[0])
+        else:
+            right_dev = parse_device(args.right_dev)
+            left_dev = next((d for d in detected if d != str(right_dev)), yaml_l or detected[0])
+    else:
+        left_dev = parse_device(args.left_dev)
+        right_dev = parse_device(args.right_dev)
+
     pw, ph = args.proc_width, args.proc_height
+    rot_l = bool(calib.get("rotate_left_180", False)) if args.rotate_left_180 is None else bool(args.rotate_left_180)
+    rot_r = bool(calib.get("rotate_right_180", False)) if args.rotate_right_180 is None else bool(args.rotate_right_180)
     m1l, m2l, m1r, m2r, fx, baseline, P1_s, P2_s = build_rectify_maps(calib, pw, ph)
-    print(f"[STEREO UI] LEFT={left_dev}  RIGHT={right_dev}  capture={args.width}x{args.height} -> proc={pw}x{ph}")
+    print(f"[STEREO UI] LEFT={left_dev} (rot180={rot_l})  RIGHT={right_dev} (rot180={rot_r})  capture={args.width}x{args.height} -> proc={pw}x{ph}")
     print(f"[STEREO UI] calib={args.calib} | B={baseline*1000:.2f} mm | fx={fx:.2f} px | Tx={P2_s[0,3]:.3f}")
-    print("[STEREO UI] Keys: [1] Split  [2] Rect+Lines  [3] Raw  [4] Anaglyph  [x] Swap L/R  [w] WLS  [c] CLAHE  [s] Save  [q] Quit")
+    print("[STEREO UI] Keys: [1] Split  [2] Rect+Lines  [3] Raw  [4] Anaglyph  [x] Swap L/R  [l] FlipL 180  [f] FlipR 180  [w] WLS  [c] CLAHE  [s] Save  [q] Quit")
 
     cam_l = CameraThread(left_dev, args.width, args.height, args.fps, args.exposure, args.gain)
     cam_r = CameraThread(right_dev, args.width, args.height, args.fps, args.exposure, args.gain)
 
     state = {
         "swapped": False,
+        "rotate_l_180": rot_l,
+        "rotate_r_180": rot_r,
         "mode": args.mode,
         "use_wls": bool(args.wls),
         "use_clahe": not args.no_clahe,
@@ -334,6 +344,10 @@ def main() -> int:
                 time.sleep(0.002)
                 continue
             last_seq_l, last_seq_r = seq_l, seq_r
+            if state["rotate_l_180"]:
+                fl = cv2.rotate(fl, cv2.ROTATE_180)
+            if state["rotate_r_180"]:
+                fr = cv2.rotate(fr, cv2.ROTATE_180)
             if state["swapped"]:
                 fl, fr = fr, fl
                 ts_l, ts_r = ts_r, ts_l
@@ -414,9 +428,11 @@ def main() -> int:
             fps_ema = (1.0 / dt) if fps_ema == 0.0 else (0.85 * fps_ema + 0.15 * (1.0 / dt))
             skew_ms = abs(ts_l - ts_r) * 1000.0
             cur_l, cur_r = (right_dev, left_dev) if state["swapped"] else (left_dev, right_dev)
+            rot_l_flag = "180" if (state["rotate_r_180"] if state["swapped"] else state["rotate_l_180"]) else "0"
+            rot_r_flag = "180" if (state["rotate_l_180"] if state["swapped"] else state["rotate_r_180"]) else "0"
             hud_lines = [
                 f"FPS: {fps_ema:4.1f} | Skew: {skew_ms:4.1f} ms | Mode: {mode} | WLS:{'ON' if state['use_wls'] else 'OFF'} CLAHE:{'ON' if state['use_clahe'] else 'OFF'} | dOff:{state['disp_offset_px']:+.1f}px",
-                f"L:{cur_l}  R:{cur_r}  | B:{baseline*1000:.1f}mm  fx:{fx:.1f}  numDisp:{num_disp}  | Click to measure  [x]Swap [m]Mode [s]Save [q]Quit",
+                f"L:{cur_l}({rot_l_flag})  R:{cur_r}({rot_r_flag})  | B:{baseline*1000:.1f}mm  fx:{fx:.1f}  numDisp:{num_disp}  | [x]Swap [l]FlipL [f]FlipR [m]Mode [s]Save [q]Quit",
             ]
             draw_hud(canvas, hud_lines, (state["probe_x"], state["probe_y"]), state["roi_r"], z_text)
 
@@ -447,6 +463,14 @@ def main() -> int:
                 state["swapped"] = not state["swapped"]
                 z_ema = None
                 print(f"[STEREO UI] Swapped L/R -> swapped={state['swapped']}")
+            elif key == ord("l"):
+                state["rotate_l_180"] = not state["rotate_l_180"]
+                z_ema = None
+                print(f"[STEREO UI] Rotate left 180 -> {state['rotate_l_180']}")
+            elif key == ord("f"):
+                state["rotate_r_180"] = not state["rotate_r_180"]
+                z_ema = None
+                print(f"[STEREO UI] Rotate right 180 -> {state['rotate_r_180']}")
             elif key == ord("w"):
                 state["use_wls"] = not state["use_wls"]
             elif key == ord("c"):
