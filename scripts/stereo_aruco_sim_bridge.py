@@ -9,7 +9,7 @@ Subscribes to:
 Publishes:
   /cmd_vel                 (geometry_msgs/Twist)
 
-Uses Gazebo's pinhole stereo geometry (zero distortion, hfov=1.611 rad, baseline=0.2441 m)
+Uses Gazebo's pinhole stereo geometry (zero distortion, hfov=1.629 rad, baseline=0.3199 m)
 so real-lens D1/D2 from config/ov9281_stereo_calib.yaml never warp simulated images.
 
 Usage (while sim.launch.py is running):
@@ -143,8 +143,8 @@ def main() -> int:
     ap.add_argument("--odom-topic", default="/odom")
     ap.add_argument("--proc-width", type=int, default=640)
     ap.add_argument("--proc-height", type=int, default=360)
-    ap.add_argument("--hfov-rad", type=float, default=1.611, help="Matches model.sdf OV9281 HFOV (fx=614.39 @ 1280w)")
-    ap.add_argument("--baseline-m", type=float, default=0.2441, help="Stereo baseline in metres (calibrated 244.10 mm)")
+    ap.add_argument("--hfov-rad", type=float, default=1.629, help="Matches model.sdf OV9281 HFOV (fx=603.92 @ 1280w)")
+    ap.add_argument("--baseline-m", type=float, default=0.3199, help="Stereo baseline in metres (calibrated 319.86 mm)")
     ap.add_argument("--dict", default="DICT_4X4_50")
     ap.add_argument("--marker-id", type=int, default=0, help="Target ID (-1 = any)")
     ap.add_argument("--marker-size-m", type=float, default=0.195, help="Sim marker inner black square (m)")

@@ -221,7 +221,7 @@ def generate_launch_description():
             DeclareLaunchArgument("berm_rel_x", default_value="1.00"),
             DeclareLaunchArgument("berm_rel_y", default_value="4.25"),
             DeclareLaunchArgument("deadline_sec", default_value="600.0"),
-            DeclareLaunchArgument("dig_duration_sec", default_value="30.0"),
+            DeclareLaunchArgument("dig_duration_sec", default_value="10.0"),
             DeclareLaunchArgument("dump_duration_sec", default_value="20.0"),
             DeclareLaunchArgument("max_cycles", default_value="4"),
             DeclareLaunchArgument("scan_for_aruco_lock", default_value="false"),

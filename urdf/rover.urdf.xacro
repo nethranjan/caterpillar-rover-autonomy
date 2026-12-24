@@ -5,7 +5,7 @@
     - Wheelbase: 0.400 m (+/-0.200 m), Track width: 0.570 m (+/-0.285 m)
     - Cage wheels: 0.200 m diameter (r=0.100 m), 0.060 m width
     - Dual chassis decks: 0.620 m x 0.417 m at 0.122 m and 0.177 m height
-    - Front Bucket Conveyor + Rear Dump Hopper + Conveyor-Side Stereo Camera Pod (0.250 m baseline)
+    - Front Bucket Conveyor + Rear Dump Hopper + Conveyor-Side Stereo Camera Pod (0.320 m baseline)
     - Compliant with Page 3 Rule 9: NO GPS, NO compass, NO ultrasonic, NO pneumatic rubber tires.
   Replace placeholder masses/sensors once detailed rover specifications are provided.
 -->
@@ -28,8 +28,8 @@
   <xacro:property name="wheel_mass" value="1.5"/>
 
   <xacro:property name="stereo_x" value="0.370"/>
-  <xacro:property name="stereo_half_baseline" value="0.125"/>
-  <xacro:property name="stereo_z" value="0.255"/>
+  <xacro:property name="stereo_half_baseline" value="0.160"/>
+  <xacro:property name="stereo_z" value="0.220"/>
   <xacro:property name="stereo_pitch" value="0.14"/>
 
   <!-- Materials -->
@@ -475,7 +475,7 @@
   <xacro:cage_wheel prefix="rear_left"   x_pos="${-wheel_x_offset}" y_pos="${wheel_y_offset}"/>
   <xacro:cage_wheel prefix="rear_right"  x_pos="${-wheel_x_offset}" y_pos="${-wheel_y_offset}"/>
 
-  <!-- Front Stereo Pair: 2x Waveshare OV9281 1MP Mono USB Camera in individual transparent acrylic boxes near conveyor (0.250 m baseline) -->
+  <!-- Front Stereo Pair: 2x Waveshare OV9281 1MP Mono USB Camera in individual transparent acrylic boxes near conveyor (0.320 m baseline) -->
   <link name="stereo_left_link">
     <visual>
       <geometry><box size="0.006 0.024 0.024"/></geometry>
@@ -608,7 +608,7 @@
       <update_rate>10</update_rate>
       <ignition_frame_id>stereo_left_link</ignition_frame_id>
       <camera>
-        <horizontal_fov>1.611</horizontal_fov>
+        <horizontal_fov>1.629</horizontal_fov>
         <image>
           <width>1280</width>
           <height>720</height>
@@ -628,7 +628,7 @@
       <update_rate>10</update_rate>
       <ignition_frame_id>stereo_right_link</ignition_frame_id>
       <camera>
-        <horizontal_fov>1.611</horizontal_fov>
+        <horizontal_fov>1.629</horizontal_fov>
         <image>
           <width>1280</width>
           <height>720</height>

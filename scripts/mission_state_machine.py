@@ -64,7 +64,7 @@ class MissionStateMachineNode(Node):
         self.declare_parameter("berm_rel_y_m", 4.25)
         self.declare_parameter("deadline_sec", 600.0)
         self.declare_parameter("max_cycles", 2)
-        self.declare_parameter("dig_duration_sec", 30.0)
+        self.declare_parameter("dig_duration_sec", 10.0)
         self.declare_parameter("max_conveyor_tilt_deg", 45.0)
         self.declare_parameter("dump_duration_sec", 20.0)
         self.declare_parameter("berm_align_tol_m", 0.12)

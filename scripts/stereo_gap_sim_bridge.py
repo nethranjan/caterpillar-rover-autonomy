@@ -2,8 +2,8 @@
 """ROS 2 Gazebo simulation bridge for F1TENTH Follow-the-Gap (45 cm stone-pair navigation).
 
 Reuses the exact 3D Euclidean gap-width algorithm from stereo_gap_navigator.py on
-Gazebo's /ov9281_left/image_raw and /ov9281_right/image_raw (pinhole hfov=1.611 rad,
-baseline=0.2441 m, zero distortion) and drives the rover via /cmd_vel.
+Gazebo's /ov9281_left/image_raw and /ov9281_right/image_raw (pinhole hfov=1.629 rad,
+baseline=0.3199 m, zero distortion) and drives the rover via /cmd_vel.
 
 Usage (while Gazebo simulation is running):
   source /opt/ros/humble/setup.bash
@@ -83,8 +83,8 @@ def main() -> int:
     ap.add_argument("--right-topic", default="/ov9281_right/image_raw")
     ap.add_argument("--proc-width", type=int, default=640)
     ap.add_argument("--proc-height", type=int, default=360)
-    ap.add_argument("--hfov-rad", type=float, default=1.611)
-    ap.add_argument("--baseline-m", type=float, default=0.2441)
+    ap.add_argument("--hfov-rad", type=float, default=1.629)
+    ap.add_argument("--baseline-m", type=float, default=0.3199)
     ap.add_argument("--rover-width-m", type=float, default=0.43)
     ap.add_argument("--min-gap-m", type=float, default=0.45)
     ap.add_argument("--obstacle-max-m", type=float, default=2.10)

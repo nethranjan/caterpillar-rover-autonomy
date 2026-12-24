@@ -96,7 +96,7 @@ class ObstacleGapMapperNode(Node):
         self.declare_parameter("camera_obstacle_min_height_m", 0.20)
         self.declare_parameter("rock_min_cells", 10)
         self.declare_parameter("rock_min_extent_m", 0.20)
-        # Two-stage crater detection calibrated to camera ray-occlusion physics (z_cam=0.255m):
+        # Two-stage crater detection calibrated to camera ray-occlusion physics (z_cam=0.220m):
         # At 1.2-1.6m, raised crater rims occlude the bottom, so visible crater bowls show -4..-8.5cm
         # while flat sand ripples stay >= -2.6cm. Vote below -3.8cm, confirm deepest cell <= -5.8cm.
         self.declare_parameter("camera_crater_min_depth_m", 0.10)

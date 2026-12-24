@@ -42,7 +42,7 @@ class GapConfidenceEvaluatorNode(Node):
     BASELINE_M = 0.250
     CAM_X = 0.370
     CAM_Y = 0.125
-    CAM_Z = 0.255
+    CAM_Z = 0.220
     CAM_PITCH = 0.14
 
     def __init__(self) -> None:

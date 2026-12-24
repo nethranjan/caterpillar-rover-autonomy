@@ -113,7 +113,7 @@ def main() -> None:
     parser.add_argument("--berm-rel-x", type=float, default=1.00, help="Target berm X m from Starting Zone top-left (default 1.00)")
     parser.add_argument("--berm-rel-y", type=float, default=4.25, help="Target berm Y m down from Starting Zone top-left (default 4.25)")
     parser.add_argument("--deadline-sec", type=float, default=600.0, help="Run deadline seconds (600 Prelims / 900 Finale)")
-    parser.add_argument("--dig-duration-sec", type=float, default=30.0, help="Excavation digging duration seconds (default 30.0)")
+    parser.add_argument("--dig-duration-sec", type=float, default=10.0, help="Excavation digging duration seconds (default 10.0)")
     parser.add_argument("--dump-duration-sec", type=float, default=20.0, help="Oval berm construction dump duration seconds (default 20.0)")
     parser.add_argument("--max-cycles", type=int, default=4, help="Cycles to execute (default 4 for the 600s mission; 0 = continuous until deadline)")
     parser.add_argument("--scan-aruco-lock", action="store_true", help="Rotate in Starting Zone until ArUco lock before launch")

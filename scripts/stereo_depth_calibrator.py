@@ -381,10 +381,10 @@ class StereoDepthCalibratorNode(Node):
 
         self.declare_parameter("opencv_threads", 1)
         self.declare_parameter("calibration_file", "")
-        self.declare_parameter("baseline_m", 0.250)
+        self.declare_parameter("baseline_m", 0.3199)
         self.declare_parameter("cam_mount_x", 0.370)
-        self.declare_parameter("cam_mount_y_left", 0.125)
-        self.declare_parameter("cam_mount_z", 0.255)
+        self.declare_parameter("cam_mount_y_left", 0.1599)
+        self.declare_parameter("cam_mount_z", 0.220)
         self.declare_parameter("cam_pitch_rad", 0.14)
         self.declare_parameter("min_depth_m", 0.32)
         self.declare_parameter("max_depth_m", 4.20)
@@ -479,12 +479,12 @@ class StereoDepthCalibratorNode(Node):
         self._study_scale: dict = {}
         self._mean_conf_pct = 0.0
 
-        # StereoSGBM-3WAY scaled to process_width (80 at 320x180, 160 at 640x360 -> ~0.42m min range at B=250mm)
-        fx_full_est = self.fx if self.fx is not None else (1280.0 / (2.0 * math.tan(1.75 / 2.0)))
+        # StereoSGBM-3WAY scaled to process_width (up to 256 so 320mm baseline tracks rocks down to ~0.41m at 640x360)
+        fx_full_est = self.fx if self.fx is not None else (1280.0 / (2.0 * math.tan(1.629 / 2.0)))
         calib_w = float(self.calib_size[0]) if self.calib_size is not None else 1280.0
         fx_proc_est = fx_full_est * (float(self.proc_w) / calib_w)
         req_disp = (fx_proc_est * self.baseline) / max(0.38, self.min_depth + 0.09)
-        self.num_disparities = max(64, min(192, int(math.ceil(req_disp / 16.0)) * 16))
+        self.num_disparities = max(64, min(256, int(math.ceil(req_disp / 16.0)) * 16))
         block_size = 7 if self.loose_sand_mode else 5
         p2_mult = 56 if self.loose_sand_mode else 32
         uniq = 10 if self.loose_sand_mode else 15
@@ -735,7 +735,7 @@ class StereoDepthCalibratorNode(Node):
 
         sx = float(w) / float(w_full)
         sy = float(h) / float(h_full)
-        fx_full = self.fx if self.fx is not None else (w_full / (2.0 * math.tan(1.75 / 2.0)))
+        fx_full = self.fx if self.fx is not None else (w_full / (2.0 * math.tan(1.629 / 2.0)))
         fy_full = self.fy if self.fy is not None else fx_full
         cx_full = self.cx if self.cx is not None else (w_full * 0.5)
         cy_full = self.cy if self.cy is not None else (h_full * 0.5)

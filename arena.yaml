@@ -1,0 +1,150 @@
+# Single source of truth for the simple ArUco-localise-and-drive mission.
+# Shared identically by Gazebo simulation (--sim) and real rover (--real).
+# Coordinate frame: world, origin = south-west corner, +x = east, +y = north, +z = up (metres).
+
+arena:
+  length_x_m: 9.0
+  width_y_m: 5.0
+  sand_surface_z_m: 0.30
+  starting_zone:
+    x_min: 0.0
+    x_max: 2.0
+    y_min: 1.5
+    y_max: 5.0
+  excavation_zone:
+    x_min: 7.45
+    x_max: 9.0
+    y_min: 0.0
+    y_max: 5.0
+
+start_pose:
+  x: 1.00
+  y: 3.00
+  yaw_rad: 3.141592653589793   # facing WEST toward marker ID 0 on west wall
+
+target:
+  x: 7.90
+  y: 3.00
+
+marker:
+  dictionary: DICT_4X4_50
+  id: 0
+  size_m: 0.180                # printed black inner square side (m)
+  x: 0.006
+  y: 3.00
+  z_above_sand_m: 0.22
+  z_world_m: 0.52              # 0.30 sand + 0.22
+  facing_yaw_rad: 0.0          # faces EAST (+x)
+
+boulders:
+  # Conservative radius_m=0.19 m used for clearance checks (matches largest fixed boulder in generate_arena_meshes.py)
+  - {name: rock_1, x: 2.65, y: 4.10, radius_m: 0.19, height_m: 0.22}
+  - {name: rock_2, x: 2.75, y: 1.85, radius_m: 0.19, height_m: 0.26}
+  - {name: rock_3, x: 5.15, y: 4.15, radius_m: 0.19, height_m: 0.30}
+  - {name: rock_4, x: 5.60, y: 0.85, radius_m: 0.19, height_m: 0.28}
+  - {name: rock_5, x: 6.75, y: 4.05, radius_m: 0.19, height_m: 0.25}
+  - {name: rock_6, x: 6.85, y: 1.35, radius_m: 0.19, height_m: 0.24}
+
+craters:
+  # Fixed craters verified directly from scripts/generate_arena_meshes.py (rim_radius = 1.48 * diameter/2)
+  - {name: crater_1_ul, x: 3.85, y: 3.70, diameter_m: 0.48, depth_m: 0.13, rim_height_m: 0.024}
+  - {name: crater_2_lm, x: 4.35, y: 1.45, diameter_m: 0.46, depth_m: 0.12, rim_height_m: 0.022}
+  - {name: crater_3_rc, x: 6.10, y: 2.75, diameter_m: 0.44, depth_m: 0.11, rim_height_m: 0.020}
+  - {name: crater_4_ex, x: 8.15, y: 2.45, diameter_m: 0.46, depth_m: 0.12, rim_height_m: 0.022}
+
+# Straight line y=3.00 FAILS >=0.30 m clearance at crater_3_rc (6.10, 2.75, r=0.22 m, rim=0.326 m):
+#   distance from y=3.00 to crater_3_rc edge = +0.030 m (rim = -0.076 m, right wheel = -0.285 m inside crater).
+# Hardcoded north-bypass waypoints below clear every crater edge by >= 0.37 m (rim by >= 0.26 m)
+# and every boulder edge by >= 0.49 m:
+waypoints:
+  - [4.45, 3.00]
+  - [5.35, 3.50]
+  - [6.55, 3.50]
+  - [7.35, 3.10]
+  - [7.90, 3.00]
+
+robot:
+  wheel_radius_m: 0.100
+  track_width_sim_m: 0.570
+  track_width_real_m: 0.430    # measured physical track width (verify on real rover)
+  cam_offset_x_m: 0.370        # stereo camera plane forward of base_footprint
+  cam_offset_z_m: 0.220        # 4 cm above upper deck top surface (0.1795 m)
+  cam_pitch_rad: 0.14
+  stereo_hfov_sim_rad: 1.629   # matches calibrated P1_fx=603.92 @ 1280x720
+  stereo_baseline_sim_m: 0.3199
+  stereo_calib_yaml: config/ov9281_stereo_calib.yaml
+  # Encoder CPR is UNKNOWN — NEVER guess. Measure with `scripts/mission.py --real /dev/ttyACM0 --measure-cpr`
+  # and enter the measured ticks per single full wheel revolution (same edge mode as firmware).
+  encoder_cpr:
+    fl: 0
+    rl: 0
+    fr: 0
+    rr: 0
+  # Provisional ToF XSHUT pin mapping on pins 32-37 — CONFIRM WITH USER before running on hardware!
+  tof_xshut_pins:
+    fl: 32
+    fr: 33
+    l:  34
+    r:  35
+    rl: 36
+    rr: 37
+  # MPU-6050 IMU on shared I2C (SDA 20 / SCL 21, no compass — gyro Z yaw only)
+  imu:
+    enabled: true
+    i2c_addr: 0x68
+
+mission:
+  drive_speed_mps: 0.15
+  search_turn_rad_s: 0.30
+  search_turn_pwm_real: 95     # open-loop PWM used only in SEARCH before localisation (verify on raised wheels!)
+  search_timeout_s: 30.0
+  localise_confirm_frames: 3
+  turn_speed_rad_s: 0.45
+  turn_heading_tol_rad: 0.06   # ~3.4 deg encoder-only stop tolerance (real skid error will be much larger!)
+  turn_timeout_s: 35.0
+  waypoint_tol_m: 0.16
+  goal_tol_m: 0.20
+  heading_kp: 1.4
+  max_drive_wz_rad_s: 0.55
+
+safety:
+  serial_baud: 115200
+  serial_timeout_s: 0.35       # Mega hardware watchdog & PC lost-serial stop timeout
+  sensor_stale_s: 0.60         # Stop if cameras, encoders/odom, or ToFs go stale
+  obstacle_stop_m: 0.38        # Stop if any front ToF sees an obstacle closer than this (12-deg beam dips to ~0.44 m on -2.3 deg sand troughs)
+  side_rear_stop_m: 0.25       # Stop if side/rear ToF sees something closer during turn/drive
+  # Front VL53L1X flat-ground range: height=0.140 m, down-tilt=12 deg (0.2094 rad)
+  #   expected flat-ground slant range = 0.140 / sin(0.2094) = 0.673 m
+  front_tof_flat_ground_m: 0.673
+  front_tof_crater_margin_m: 0.28   # reading > 0.953 m or NaN/invalid triggers CRATER_FRONT_TOF stop (12-deg beam stretches to ~0.91 m on normal +2 deg sand crests; 11-13 cm crater drop reads ~1.20+ m)
+  front_tof_min_valid_m: 0.08
+  front_tof_max_valid_m: 4.00
+
+full_cycle:
+  construction_zone:
+    x_min: 0.0
+    x_max: 2.0
+    y_min: 0.0
+    y_max: 1.5
+  excavation_target:
+    x: 8.05
+    y: 3.25
+  excavation_wait_s: 5.0
+  construction_approach:
+    x: 2.65
+    y: 1.05
+  construction_boundary_target:
+    x: 2.00
+    y: 1.00
+  construction_reverse_m: 0.15
+  drive_speed_mps: 0.18
+  reverse_speed_mps: 0.10
+  turn_speed_rad_s: 0.55
+  turn_heading_tol_rad: 0.055
+  waypoint_tol_m: 0.18
+  goal_tol_m: 0.14
+  astar_resolution_m: 0.10
+  astar_robot_radius_m: 0.48
+  astar_soft_margin_m: 0.42
+  astar_wall_margin_m: 0.90
+  side_rear_stop_m: 0.20

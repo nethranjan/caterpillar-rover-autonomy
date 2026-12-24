@@ -86,8 +86,8 @@ def main() -> int:
     ap.add_argument("--right-topic", default="/ov9281_right/image_raw")
     ap.add_argument("--proc-width", type=int, default=640)
     ap.add_argument("--proc-height", type=int, default=360)
-    ap.add_argument("--hfov-rad", type=float, default=1.611)
-    ap.add_argument("--baseline-m", type=float, default=0.2441)
+    ap.add_argument("--hfov-rad", type=float, default=1.629)
+    ap.add_argument("--baseline-m", type=float, default=0.3199)
     ap.add_argument("--rover-width-m", type=float, default=0.43)
     ap.add_argument("--side-margin-m", type=float, default=0.14)
     ap.add_argument("--avoid-dist-m", type=float, default=0.72)
@@ -168,7 +168,8 @@ def main() -> int:
                     lin_x = args.slow_speed + frac * (args.fast_speed - args.slow_speed)
                     action = f"CRUISE (corridor {zc:.2f}m | {len(rocks)} rock(s))"
 
-            node.publish_twist(0.0 if args.dry_run else lin_x, 0.0 if args.dry_run else ang_z)
+            if not args.dry_run:
+                node.publish_twist(lin_x, ang_z)
 
             left_bgr = cv2.cvtColor(rect_l, cv2.COLOR_GRAY2BGR)
             depth_bgr = colorize_depth(depth_m, max_m=3.5)
@@ -185,7 +186,8 @@ def main() -> int:
             if (cv2.waitKey(1) & 0xFF) in (ord("q"), 27):
                 break
     finally:
-        node.publish_twist(0.0, 0.0)
+        if not args.dry_run:
+            node.publish_twist(0.0, 0.0)
         cv2.destroyAllWindows()
         node.destroy_node()
         rclpy.shutdown()

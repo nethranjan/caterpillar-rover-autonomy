@@ -64,8 +64,8 @@ TOF_FRONT_SZ = 0.140
 TOF_SIDE_SZ = 0.140
 TOF_REAR_SZ = 0.134
 CAM_X = 0.370
-CAM_Z = 0.255
-CAM_HFOV = 1.75
+CAM_Z = 0.220
+CAM_HFOV = 1.629
 
 # The production nodes define __init__(self) without parameter_overrides.
 # Inject overrides into rclpy.Node.__init__ while each node is constructed so
@@ -318,15 +318,15 @@ def _simulate_stereo_pair(scene: Scene, pose: Tuple[float, float, float], t: flo
                           rng: np.random.Generator) -> Tuple[Image, Image]:
     """Render a simple L/R OV9281-like mono8 pair for the headed stereo distance UI.
 
-    Uses the calibrated simulation geometry (640x360 at proc scale, hfov=1.611 rad,
-    baseline=0.2441 m, camera pitch=0.14 rad). Rocks are projected at their true
+    Uses the calibrated simulation geometry (640x360 at proc scale, hfov=1.629 rad,
+    baseline=0.3199 m, camera pitch=0.14 rad). Rocks are projected at their true
     disparity so StereoSGBM in stereo_fast_avoid_sim.py recovers distance from the
     image pair alone — never from scene ground truth.
     """
     w, h = 640, 360
-    fx = (w * 0.5) / math.tan(1.611 * 0.5)
+    fx = (w * 0.5) / math.tan(1.629 * 0.5)
     cx, cy = (w - 1) * 0.5, (h - 1) * 0.5
-    baseline = 0.2441
+    baseline = 0.3199
     pitch = 0.14
     cp, sp = math.cos(pitch), math.sin(pitch)
     yy, xx = np.mgrid[0:h, 0:w]

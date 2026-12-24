@@ -1108,21 +1108,21 @@ class ScenarioTests(unittest.TestCase):
             self.assertIsNotNone(plugin, sdf_rel)
             self.assertEqual(plugin.findtext('joint_name'), 'conveyor_joint')
             self.assertEqual(plugin.findtext('topic'), 'conveyor/pos_cmd')
-            # Arch mast removed and cameras placed near conveyor with 250 mm baseline
+            # Arch mast removed and cameras placed near conveyor with 320 mm baseline
             self.assertIsNone(root.find(".//model[@name='caterpillar_rover']/link[@name='base_link']/visual[@name='cam_crossbar']"), sdf_rel)
             cam_l = root.find(".//model[@name='caterpillar_rover']/link[@name='base_link']/sensor[@name='ov9281_left']/pose")
             cam_r = root.find(".//model[@name='caterpillar_rover']/link[@name='base_link']/sensor[@name='ov9281_right']/pose")
             lx, ly, lz = [float(v) for v in cam_l.text.split()[:3]]
             rx_c, ry_c, rz_c = [float(v) for v in cam_r.text.split()[:3]]
-            self.assertAlmostEqual(abs(ly - ry_c), 0.250, places=3)
+            self.assertAlmostEqual(abs(ly - ry_c), 0.320, places=3)
             self.assertLess(lz, 0.30)
             self.assertGreater(lx, 0.34)
         bridge_text = (pkg_root / 'config/ros_gz_bridge.yaml').read_text()
         self.assertIn('conveyor/pos_cmd', bridge_text)
         import yaml as _yaml
         calib_cfg = _yaml.safe_load((pkg_root / 'config/ov9281_stereo_calib.yaml').read_text())
-        # Hardware calibration measures 243.97 mm; nominal model baseline is 250 mm.
-        self.assertAlmostEqual(float(calib_cfg['baseline_m']), 0.244, delta=0.010)
+        # Hardware calibration measures 319.86 mm; nominal model baseline is 320 mm.
+        self.assertAlmostEqual(float(calib_cfg['baseline_m']), 0.320, delta=0.010)
 
     def test_mission_defaults_60s_excavation_and_45deg_tilt(self):
         import rclpy
@@ -1133,7 +1133,7 @@ class ScenarioTests(unittest.TestCase):
             did_init = True
         node = MissionStateMachineNode()
         try:
-            self.assertAlmostEqual(node.dig_duration_sec, 30.0)
+            self.assertAlmostEqual(node.dig_duration_sec, 10.0)
             self.assertAlmostEqual(node.dump_duration_sec, 20.0)
             self.assertAlmostEqual(node.max_conveyor_tilt_deg, 45.0)
             self.assertEqual(node.conveyor_pos_pub.topic_name, '/conveyor/pos_cmd')
