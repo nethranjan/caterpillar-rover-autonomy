@@ -107,8 +107,14 @@ def check_waypoints(cfg: dict) -> int:
 
 def make_aruco(dict_name: str):
     aruco = cv2.aruco
-    adict = aruco.Dictionary_get(getattr(aruco, dict_name))
-    params = aruco.DetectorParameters_create()
+    if hasattr(aruco, "Dictionary_get"):
+        adict = aruco.Dictionary_get(getattr(aruco, dict_name))
+        params = aruco.DetectorParameters_create()
+        params.cornerRefinementMethod = aruco.CORNER_REFINE_SUBPIX
+        return aruco, adict, params
+    # OpenCV 4.7+ compatibility
+    adict = aruco.getPredefinedDictionary(getattr(aruco, dict_name))
+    params = aruco.DetectorParameters()
     params.cornerRefinementMethod = aruco.CORNER_REFINE_SUBPIX
     return aruco, adict, params
 
@@ -118,8 +124,12 @@ _CLAHE = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8))
 
 def detect_marker_id(gray: np.ndarray, aruco, adict, params, target_id: int) -> Optional[np.ndarray]:
     # Try raw grayscale first; fall back to CLAHE + histogram-equalised copy for shadowed walls (sim & real).
+    detector = None if hasattr(aruco, "detectMarkers") else aruco.ArucoDetector(adict, params)
     for img in (gray, _CLAHE.apply(gray), cv2.equalizeHist(gray)):
-        corners, ids, _ = aruco.detectMarkers(img, adict, parameters=params)
+        if detector is not None:
+            corners, ids, _ = detector.detectMarkers(img)
+        else:
+            corners, ids, _ = aruco.detectMarkers(img, adict, parameters=params)
         if ids is None:
             continue
         for c, mid in zip(corners, ids.flatten()):

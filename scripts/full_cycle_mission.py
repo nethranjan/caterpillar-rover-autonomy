@@ -116,6 +116,21 @@ class StereoRockCraterDetector:
         self.kernel_open = np.ones((7, 7), np.uint8)
         self.kernel_close = np.ones((9, 9), np.uint8)
 
+    def compute_disparity_and_depth(
+        self, left_gray: np.ndarray, right_gray: np.ndarray
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """Compute metric stereo Z_cam depth map (m) and turbo disparity visualization."""
+        l_blur = cv2.GaussianBlur(left_gray, (5, 5), 1.0)
+        r_blur = cv2.GaussianBlur(right_gray, (5, 5), 1.0)
+        disp_raw = self.sgbm.compute(l_blur, r_blur).astype(np.float32) / 16.0
+        valid = disp_raw >= 6.0
+        disp_norm = np.clip((disp_raw / float(self.num_disp)) * 255.0, 0, 255).astype(np.uint8)
+        disp_vis = cv2.applyColorMap(disp_norm, cv2.COLORMAP_TURBO)
+        disp_vis[~valid] = (15, 15, 18)
+        z_cam = np.full_like(disp_raw, np.nan)
+        z_cam[valid] = (self.fx * self.B) / disp_raw[valid]
+        return z_cam, disp_vis
+
     def detect(
         self,
         left_gray: np.ndarray,
@@ -373,6 +388,9 @@ def render_hud(
     info_line: str,
     tof: Dict[str, float],
     cmd: Tuple[float, float],
+    hopper_l: Optional[float] = None,
+    hopper_cap_l: float = 8.0,
+    hopper_status: str = "",
 ) -> np.ndarray:
     W_CAM, H_CAM = 640, 360
     # Top-left: rectified left camera with pixel segmentation masks + bounding boxes + distances
@@ -402,7 +420,7 @@ def render_hud(
             col,
             2,
         )
-    cv2.putText(cam_vis, "LEFT CAM: RED=Rock  CYAN=Crater (Stereo 3D Seg)", (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (255, 255, 255), 2)
+    cv2.putText(cam_vis, "LEFT CAM: RED=Rock  CYAN=Crater (YOLOE + Stereo Depth)", (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (255, 255, 255), 2)
 
     # Top-right: stereo disparity depth map
     if disp_vis is None:
@@ -516,6 +534,20 @@ def render_hud(
         (220, 220, 220),
         1,
     )
+    # Optional animated rear-hopper sand fill gauge (right side of map panel)
+    if hopper_l is not None:
+        gx0, gy0, gw, gh = map_w - 175, 92, 130, 195
+        frac = max(0.0, min(1.0, hopper_l / max(1e-6, hopper_cap_l)))
+        cv2.rectangle(canvas, (gx0, gy0), (gx0 + gw, gy0 + gh), (42, 42, 46), -1)
+        fill_h = int(round(frac * (gh - 8)))
+        if fill_h > 0:
+            col_fill = (60, 210, 90) if (frac >= 0.999 and "DUMP" not in hopper_status) else (40, 185, 240)
+            cv2.rectangle(canvas, (gx0 + 4, gy0 + gh - 4 - fill_h), (gx0 + gw - 4, gy0 + gh - 4), col_fill, -1)
+        cv2.rectangle(canvas, (gx0, gy0), (gx0 + gw, gy0 + gh), (220, 220, 220), 2)
+        cv2.putText(canvas, "REAR BUCKET", (gx0 + 8, gy0 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (255, 255, 255), 1)
+        cv2.putText(canvas, f"{hopper_l:.1f} / {hopper_cap_l:.1f} L", (gx0 + 12, gy0 + gh + 22), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (255, 230, 120), 2)
+        if hopper_status:
+            cv2.putText(canvas, hopper_status, (gx0 + 6, gy0 + gh + 42), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (140, 255, 160), 1)
     return np.vstack([top, canvas])
 
 

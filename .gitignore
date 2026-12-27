@@ -11,3 +11,4 @@ logs/*.csv
 route_memory/*.tmp.*
 route_memory/mission_*/
 route_memory/best_validated_route.json
+mobileclip_blt.ts

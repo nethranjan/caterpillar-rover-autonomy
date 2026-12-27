@@ -1,0 +1,61 @@
+# Configuration for simple_nav/simple_nav.py (paired with simple_nav_mega.ino)
+# Arena frame: origin = south-west corner, +x = east, +y = north, +z = up (metres).
+
+camera:
+  calib: ../config/ov9281_stereo_calib.yaml
+  pitch_down_rad: 0.14        # exact sim value from models/caterpillar_rover/model.sdf
+  offset_x_m: 0.370           # exact sim value: cameras forward of base_footprint (m)
+  height_m: 0.220             # exact sim value: 4 cm above upper deck top (0.1795 m)
+  baseline_m: 0.319863        # exact calibrated 32 cm baseline
+  plug_order: right_then_left # /dev/video0 = integrated webcam (skipped); 1st OV9281 = RIGHT, 2nd = LEFT
+  exposure: 3                 # outdoor sunlight setting (0003/1000)
+  gain: 29                    # outdoor sunlight setting (29/64)
+
+markers:
+  dictionary: DICT_4X4_50
+  size_m: 0.180               # inner black square side length (m)
+  list:
+    0: {x: 0.006, y: 3.00, z: 0.22, yaw: 0.0}   # west wall, facing east (+x)
+
+arena:
+  x_max: 9.0
+  y_max: 5.0
+
+starting_zone:
+  x_min: 0.0
+  x_max: 2.0
+  y_min: 1.5
+  y_max: 5.0
+
+excavation_zone:
+  x_min: 7.45
+  x_max: 9.0
+  y_min: 0.0
+  y_max: 5.0
+
+goal:
+  x: 7.90
+  y: 3.00
+
+goal_tolerance_m: 0.25
+
+robot:
+  radius_m: 0.38              # inflation radius for A* planning (m)
+  front_m: 0.31               # exact sim lower/upper deck half-length (0.620 / 2)
+  half_width_m: 0.21          # exact sim deck half-width (0.417 / 2) — wheel outer ~0.245 m
+
+nav:
+  speed_mps: 0.18
+  turn_rate_radps: 0.50
+  grid_m: 0.10
+  soft_clearance_m: 0.65
+  lookahead_m: 0.55
+  replan_s: 1.0
+  localize_timeout_s: 45.0
+
+obstacles:
+  max_range_m: 5.80           # from outdoor table (58 dm)
+  min_height_m: 0.08          # from outdoor table (8 cm)
+  max_height_m: 0.50
+  crater_depth_m: 0.01        # from outdoor table (1 cm) — raise to 0.05-0.06 if uneven ground triggers false craters
+  stop_distance_m: 0.45       # emergency stop corridor ahead of front bumper

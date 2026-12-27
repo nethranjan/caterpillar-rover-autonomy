@@ -40,14 +40,14 @@
 #define M3_LPWM  9
 #define M3_EN   24
 
-#define M4_RPWM 45
-#define M4_LPWM 44
-#define M4_EN   46
+#define M4_RPWM 12
+#define M4_LPWM 13
+#define M4_EN   31
 
 // Conveyor (kept safely OFF — note pin 13 is CONV_LPWM, not an LED!)
-#define CONV_RPWM 12
-#define CONV_LPWM 13
-#define CONV_EN   31
+#define CONV_RPWM 4
+#define CONV_LPWM 5
+#define CONV_EN   30
 
 // Hardware E-stop (kept active; NC switch to GND pulls pin LOW when safe)
 #define ESTOP_PIN         30
@@ -181,7 +181,7 @@ void loop() {
     stop_all();
   }
 
-  // Serial parser
+  // Serial parser\
   while (Serial.available() > 0) {
     char ch = (char)Serial.read();
     if (ch == '\r') continue;

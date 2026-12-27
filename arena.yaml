@@ -73,13 +73,20 @@ robot:
   stereo_hfov_sim_rad: 1.629   # matches calibrated P1_fx=603.92 @ 1280x720
   stereo_baseline_sim_m: 0.3199
   stereo_calib_yaml: config/ov9281_stereo_calib.yaml
-  # Encoder CPR is UNKNOWN — NEVER guess. Measure with `scripts/mission.py --real /dev/ttyACM0 --measure-cpr`
-  # and enter the measured ticks per single full wheel revolution (same edge mode as firmware).
+  # Measured CPR from 2026-12-24/27 rover wiring (aruco_demo_mega / simple_nav_mega)
   encoder_cpr:
-    fl: 0
-    rl: 0
-    fr: 0
-    rr: 0
+    fl: 1295
+    rl: 1295
+    fr: 1295
+    rr: 1295
+  # Actual motor / encoder / servo wiring (2026-12-27):
+  #   M1 FL: RPWM=10 LPWM=11 EN=22  enc A=18 B=36
+  #   M2 RL: RPWM= 6 LPWM= 7 EN=23  enc A=19 B=37
+  #   M3 FR: RPWM= 8 LPWM= 9 EN=24  enc A= 2 B=38
+  #   M4 RR: RPWM=12 LPWM=13 EN=31  enc A= 3 B=39
+  #   Servos: S1=47 (rest=70, dump=0), S2=48 (rest=0, dump=70), S3=49
+  #   E-stop: 30 (INPUT_PULLUP, HIGH = pressed; jumper 30->GND on desk)
+  #   IMU I2C: SDA=20, SCL=21 (free for MPU-6050 at 0x69 / 0x68)
   # Provisional ToF XSHUT pin mapping on pins 32-37 — CONFIRM WITH USER before running on hardware!
   tof_xshut_pins:
     fl: 32
