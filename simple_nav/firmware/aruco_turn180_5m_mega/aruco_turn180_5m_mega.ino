@@ -68,8 +68,11 @@
 #define ENC_RR_A  3
 #define ENC_RR_B 39
 
+// Hardware E-stop pin 30 disabled per user request (2026-12-27).
+// Software stops remain active: SPACE/q/Esc on PC, 'S' command, 500 ms watchdog, 1.5 s stall fault.
+#define USE_ESTOP_PIN 0
 #define ESTOP_PIN 30
-#define ESTOP_ACTIVE_HIGH 1
+#define ESTOP_ACTIVE_HIGH 0
 
 // Optional direct-XSHUT mode (only if NOT using a TCA9548A I2C mux!)
 // NEVER put pins 36, 37, 38, or 39 here — they are Encoder B inputs!
@@ -358,7 +361,18 @@ static void halt() {
   tgt_v = tgt_w = 0; int_l = int_r = 0;
   drive(0, 0);
 }
-static bool estop() { int v = digitalRead(ESTOP_PIN); return ESTOP_ACTIVE_HIGH ? v == HIGH : v == LOW; }
+static bool estop() {
+#if USE_ESTOP_PIN
+  int v = digitalRead(ESTOP_PIN);
+  bool pressed = ESTOP_ACTIVE_HIGH ? (v == HIGH) : (v == LOW);
+  if (!pressed) return false;
+  delay(10);
+  v = digitalRead(ESTOP_PIN);
+  return ESTOP_ACTIVE_HIGH ? (v == HIGH) : (v == LOW);
+#else
+  return false;
+#endif
+}
 static void counts(long &a, long &b, long &c, long &d) { noInterrupts(); a = g_fl; b = g_rl; c = g_fr; d = g_rr; interrupts(); }
 
 static int side_pi(float target, float meas, float &integ, float dt) {
@@ -456,7 +470,9 @@ void setup() {
   for (uint8_t i = 0; i < sizeof(outs); i++) pinMode(outs[i], OUTPUT);
   halt();
   Serial.begin(115200);
+#if USE_ESTOP_PIN
   pinMode(ESTOP_PIN, INPUT_PULLUP);
+#endif
   uint8_t ins[] = {ENC_FL_A, ENC_FL_B, ENC_RL_A, ENC_RL_B, ENC_FR_A, ENC_FR_B, ENC_RR_A, ENC_RR_B};
   for (uint8_t i = 0; i < sizeof(ins); i++) pinMode(ins[i], INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(ENC_FL_A), isr_fl, RISING);
@@ -486,6 +502,7 @@ void setup() {
   Serial.print("READY,aruco_turn180_5m_mega,cpr=1295,servos=3,imu="); Serial.print(imu_ok ? 1 : 0);
   Serial.print(",imu_addr=0x"); Serial.print(MPU_ADDR, HEX);
   Serial.print(",imu_whoami=0x"); Serial.print(mpu_whoami, HEX);
+  Serial.print(",estop="); Serial.print(estop_latched ? 1 : 0);
   Serial.print(",mux=0x"); Serial.print(mux_addr, HEX);
   Serial.print(",tof_mask=0x"); Serial.println(tof_mask, HEX);
 }

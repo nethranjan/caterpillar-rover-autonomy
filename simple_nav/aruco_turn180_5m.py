@@ -284,11 +284,12 @@ class StereoVision:
                 break
         return out
 
-    def detect_marker(self, il: np.ndarray, ir: np.ndarray) -> Optional[Tuple[np.ndarray, float, str]]:
-        """Return (left_corners, dist_m, source) for target_id if visible."""
+    def detect_marker(self, il: np.ndarray, ir: np.ndarray) -> Tuple[Optional[Tuple[np.ndarray, float, str]], List[int]]:
+        """Return ((left_corners, dist_m, source) or None, all_seen_ids) for target_id."""
         dl = self._detect_ids(il)
+        seen_ids = sorted(dl.keys())
         if self.target_id not in dl:
-            return None
+            return None, seen_ids
         cl = dl[self.target_id]
         dr = self._detect_ids(ir)
         h = 0.5 * self.marker_size
@@ -306,7 +307,7 @@ class StereoVision:
                     dist, src = z_st, "stereo"
             elif disp < -1.0:
                 print("[CAM WARN] Negative ArUco disparity! Swap plug-in order or pass --swap.", flush=True)
-        return cl, dist, src
+        return (cl, dist, src), seen_ids
 
     def points(self, il: np.ndarray, ir: np.ndarray, step: int = 2):
         l2 = cv2.resize(il, (self.w2, self.h2), interpolation=cv2.INTER_AREA)
@@ -361,6 +362,7 @@ def main() -> int:
     ap.add_argument("--dict", default=None, choices=["DICT_4X4_50", "DICT_4X4_100", "DICT_4X4_250", "DICT_4X4_1000"], help="Override ArUco 4x4 dictionary (auto-upgrades if ID >= 50)")
     ap.add_argument("--dist", type=float, default=5.0, help="Forward distance after 180 turn (m)")
     ap.add_argument("--speed", type=float, help="Override drive speed (m/s)")
+    ap.add_argument("--search-spin", action="store_true", help="Rotate slowly in SEARCH (default: stay STILL until ArUco is seen)")
     ap.add_argument("--start-delay", type=float, default=2.5)
     args = ap.parse_args()
 
@@ -399,6 +401,8 @@ def main() -> int:
     escape_cmd = (0.0, 0.0)
     last_seq = None
     last_marker = None
+    last_seen_ids: List[int] = []
+    last_search_log = 0.0
     last_P = np.zeros((0, 3))
     last_uv = (np.zeros(0, np.int32), np.zeros(0, np.int32))
     obst_mask = np.zeros(0, bool)
@@ -428,7 +432,10 @@ def main() -> int:
             if new_frame:
                 last_seq = fr[0]
                 _, il, ir = fr
-                last_marker = vis.detect_marker(il, ir) if state in ("START", "SEARCH", "TURN_180") else None
+                if state in ("START", "SEARCH", "TURN_180"):
+                    last_marker, last_seen_ids = vis.detect_marker(il, ir)
+                else:
+                    last_marker, last_seen_ids = None, []
                 last_P, last_uv = vis.points(il, ir)
 
             px, py, yaw = pose_grid()
@@ -500,20 +507,31 @@ def main() -> int:
 
             elif state == "SEARCH":
                 if el > float(nav["localize_timeout_s"]):
-                    go("FAILED", f"ArUco ID {args.marker_id} not found within timeout")
-                elif last_marker is not None:
-                    marker_hits += 1
-                    _, dist_m, src = last_marker
-                    msg = f"ArUco ID {args.marker_id} seen ({marker_hits}/4) {dist_m:.2f}m [{src}]"
-                    if marker_hits >= 4:
-                        turn_target_yaw = wrap(yaw + math.pi)
-                        print(f"[ARUCO] Confirmed ID {args.marker_id} @ {dist_m:.2f}m ({src}) | turning 180 deg!", flush=True)
-                        go("TURN_180", f"target yaw={math.degrees(turn_target_yaw):+.1f} deg")
-                else:
-                    marker_hits = max(0, marker_hits - 1)
-                    # Turn 0.9 s, pause 0.7 s for crisp motion-blur-free detection
-                    w_cmd = float(nav["turn_rate_radps"]) * 0.7 if (el % 1.6) < 0.9 else 0.0
-                    msg = f"rotating to scan ArUco ID {args.marker_id}"
+                    go("FAILED", f"ArUco ID {args.marker_id} not found within timeout (saw IDs: {last_seen_ids})")
+                elif new_frame:
+                    # Only count DISTINCT camera frames (prevents 1 flickering frame from triggering TURN_180!)
+                    if last_marker is not None:
+                        marker_hits += 1
+                        _, dist_m, src = last_marker
+                        msg = f"ArUco ID {args.marker_id} seen ({marker_hits}/4) {dist_m:.2f}m [{src}]"
+                        print(f"[ARUCO] hit {marker_hits}/4: ID {args.marker_id} @ {dist_m:.2f}m [{src}]", flush=True)
+                        if marker_hits >= 4:
+                            turn_target_yaw = wrap(yaw + math.pi)
+                            print(f"[ARUCO] Confirmed ID {args.marker_id} @ {dist_m:.2f}m ({src}) | turning 180 deg!", flush=True)
+                            go("TURN_180", f"target yaw={math.degrees(turn_target_yaw):+.1f} deg")
+                    else:
+                        marker_hits = max(0, marker_hits - 1)
+                if marker_hits < 4:
+                    if args.search_spin and last_marker is None:
+                        w_cmd = float(nav["turn_rate_radps"]) * 0.7 if (el % 1.6) < 0.9 else 0.0
+                        msg = f"spinning to scan ArUco ID {args.marker_id} (saw {last_seen_ids})"
+                    else:
+                        v_cmd = w_cmd = 0.0
+                        other = f" (seeing OTHER IDs: {last_seen_ids})" if last_seen_ids and last_marker is None else ""
+                        msg = f"WAITING STILL for ArUco ID {args.marker_id}{other} ({marker_hits}/4)"
+                if (now - last_search_log) >= 2.0:
+                    last_search_log = now
+                    print(f"[SEARCH] t={el:.1f}s hits={marker_hits}/4 seen_ids={last_seen_ids} estop={mega.estop} fault={mega.fault}", flush=True)
 
             elif state == "TURN_180":
                 err = wrap(turn_target_yaw - yaw)
@@ -593,9 +611,9 @@ def main() -> int:
             # Safety gating
             if paused or odom_age > 0.6 or mega.estop or mega.fault or state in ("START", "DONE", "FAILED"):
                 if mega.estop:
-                    msg = "E-STOP pressed (jumper pin 30 -> GND on desk)"
+                    msg = "MANUAL E-STOP active (pin 30 shorted to GND) — release & send CLR"
                 elif mega.fault:
-                    msg = "Mega STALL FAULT — check wheels/encoders"
+                    msg = "Mega STALL FAULT — wheels powered but encoders didn't move"
                 elif odom_age > 0.6 and not paused:
                     msg = f"No odometry for {odom_age:.1f}s — stopped"
                 v_cmd = w_cmd = 0.0

@@ -50,8 +50,10 @@
 #define ENC_FR_B 38
 #define ENC_RR_A  3
 #define ENC_RR_B 39
+// Hardware E-stop pin 30 disabled per user request (2026-12-27)
+#define USE_ESTOP_PIN 0
 #define ESTOP_PIN 30
-#define ESTOP_ACTIVE_HIGH 1
+#define ESTOP_ACTIVE_HIGH 0
 
 const byte SERVO_PIN[3] = {47, 48, 49};
 const int S1_REST = 70, S2_REST = 0;
@@ -188,7 +190,14 @@ static void halt() {
   tgt_v = tgt_w = 0; int_l = int_r = 0;
   drive(0, 0);
 }
-static bool estop() { int v = digitalRead(ESTOP_PIN); return ESTOP_ACTIVE_HIGH ? v == HIGH : v == LOW; }
+static bool estop() {
+#if USE_ESTOP_PIN
+  int v = digitalRead(ESTOP_PIN);
+  return ESTOP_ACTIVE_HIGH ? v == HIGH : v == LOW;
+#else
+  return false;
+#endif
+}
 static void counts(long &a, long &b, long &c, long &d) { noInterrupts(); a = g_fl; b = g_rl; c = g_fr; d = g_rr; interrupts(); }
 
 static int side_pi(float target, float meas, float &integ, float dt) {
@@ -286,7 +295,9 @@ void setup() {
   for (uint8_t i = 0; i < sizeof(outs); i++) pinMode(outs[i], OUTPUT);
   halt();
   Serial.begin(115200);
+#if USE_ESTOP_PIN
   pinMode(ESTOP_PIN, INPUT_PULLUP);
+#endif
   uint8_t ins[] = {ENC_FL_A, ENC_FL_B, ENC_RL_A, ENC_RL_B, ENC_FR_A, ENC_FR_B, ENC_RR_A, ENC_RR_B};
   for (uint8_t i = 0; i < sizeof(ins); i++) pinMode(ins[i], INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(ENC_FL_A), isr_fl, RISING);
