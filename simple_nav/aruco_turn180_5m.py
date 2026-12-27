@@ -95,6 +95,7 @@ class MegaToF:
         self.tof_t = 0.0
         self.t_odom = time.monotonic()
         self.ready = ""
+        self.disconnected = False
         self.cmd = (0.0, 0.0)
         self._run = True
         if self.sim:
@@ -165,11 +166,12 @@ class MegaToF:
                     print(f"[MEGA] {line}", flush=True)
 
     def send(self, s: str):
-        if not self.sim:
+        if not self.sim and not self.disconnected:
             try:
                 self.ser.write((s + "\n").encode())
             except Exception as e:
-                print(f"[MEGA] write failed: {e}", flush=True)
+                self.disconnected = True
+                print(f"[MEGA] USB DISCONNECTED ({e}) — stopping writes!", flush=True)
 
     def drive(self, v: float, w: float):
         self.cmd = (v, w)
@@ -544,10 +546,13 @@ def main() -> int:
                     path = None
                     last_plan = 0.0
                     go("DRIVE_5M", f"driving {drive_dist_m:.2f} m -> local goal ({goal_xy[0]:.2f}, {goal_xy[1]:.2f})")
-                elif el > 25.0:
+                elif el > 60.0:
                     go("FAILED", "TURN_180 timeout")
                 else:
-                    w_cmd = math.copysign(min(float(nav["turn_rate_radps"]), max(0.22, 1.4 * abs(err))), err)
+                    # Slow-start skid turn: ramp smoothly from 0.10 rad/s up to full turn rate over 2.5 s
+                    ramp_frac = min(1.0, el / 2.5)
+                    max_w = 0.10 + ramp_frac * (max(0.18, float(nav["turn_rate_radps"])) - 0.10)
+                    w_cmd = math.copysign(min(max_w, max(0.10, 1.2 * abs(err))), err)
 
             elif state == "DRIVE_5M":
                 dgoal = math.hypot(goal_xy[0] - px, goal_xy[1] - py)
@@ -609,8 +614,10 @@ def main() -> int:
                 msg = f"DONE: drove {prog:.2f} m — stopped" if state == "DONE" else f"FAILED: {msg}"
 
             # Safety gating
-            if paused or odom_age > 0.6 or mega.estop or mega.fault or state in ("START", "DONE", "FAILED"):
-                if mega.estop:
+            if paused or odom_age > 0.6 or mega.disconnected or mega.estop or mega.fault or state in ("START", "DONE", "FAILED"):
+                if mega.disconnected:
+                    msg = "USB LOST (likely motor EMI/ground bounce) — reconnect & lower load"
+                elif mega.estop:
                     msg = "MANUAL E-STOP active (pin 30 shorted to GND) — release & send CLR"
                 elif mega.fault:
                     msg = "Mega STALL FAULT — wheels powered but encoders didn't move"

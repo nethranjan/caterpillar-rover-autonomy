@@ -45,8 +45,8 @@ robot:
   half_width_m: 0.21          # exact sim deck half-width (0.417 / 2) — wheel outer ~0.245 m
 
 nav:
-  speed_mps: 0.18
-  turn_rate_radps: 0.50
+  speed_mps: 0.12             # lowered for debug (cuts motor current spikes / ground bounce)
+  turn_rate_radps: 0.30       # lowered for smooth 180 deg turn (was 0.50)
   grid_m: 0.10
   soft_clearance_m: 0.65
   lookahead_m: 0.55

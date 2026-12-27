@@ -110,14 +110,17 @@ const float SKID = 1.6f;
 const float M_PER_COUNT = 2.0f * 3.14159265f * WHEEL_R / CPR;
 const float IMU_SIGN = 1.0f;   // flip to -1.0f if MPU-6050 board is upside down
 
-// ---------------- speed loop ----------------
-const float MAX_V = 0.40f;
-const int   PWM_MIN = 55;
-const float K_FF = 300.0f;
-const float K_P = 250.0f;
-const float K_I = 500.0f;
-const int   PWM_MAX = 210;
-const unsigned long CTRL_MS = 25, ODOM_MS = 50, TOF_MS = 50, CMD_TIMEOUT_MS = 500, STALL_MS = 1500;
+// ---------------- speed loop (slow-start skid-steer ramp to cut EMI spikes!) ----------------
+const float MAX_V = 0.25f;               // low debug speed cap (m/s)
+const int   PWM_MIN = 30;                // gentle initial start (was 48/55)
+const float K_FF = 280.0f;
+const float K_P = 220.0f;
+const float K_I = 400.0f;
+const int   PWM_MAX = 175;               // enough torque once ramped up, still below full 255
+const int   PWM_RAMP_LOW = 2;            // slow start 0..90 PWM (+2 / 25ms -> ~1.1 s glide!)
+const int   PWM_RAMP_HIGH = 5;           // faster climb >=90 PWM (+5 / 25ms)
+const int   PWM_RAMP_DOWN = 8;           // smooth ramp down on decel / reversal
+const unsigned long CTRL_MS = 25, ODOM_MS = 50, TOF_MS = 50, CMD_TIMEOUT_MS = 500, STALL_MS = 3000;
 
 volatile long g_fl = 0, g_rl = 0, g_fr = 0, g_rr = 0;
 void isr_fl() { g_fl += (digitalRead(ENC_FL_B) ? 1 : -1) * ENC_DIR_FL; }
@@ -383,6 +386,14 @@ static int side_pi(float target, float meas, float &integ, float dt) {
   return (int)constrain(u, -PWM_MAX, PWM_MAX);
 }
 
+static int ramp_pwm(int cur, int tgt) {
+  // Accelerate gently from 0 (PWM_RAMP_LOW), then climb faster (PWM_RAMP_HIGH);
+  // ramp smoothly down through 0 before reversing direction.
+  bool speeding_up = (tgt > 0 && cur >= 0 && tgt > cur) || (tgt < 0 && cur <= 0 && tgt < cur);
+  int step = speeding_up ? (abs(cur) < 90 ? PWM_RAMP_LOW : PWM_RAMP_HIGH) : PWM_RAMP_DOWN;
+  return constrain(tgt, cur - step, cur + step);
+}
+
 static void control(unsigned long now) {
   float dt = (now - last_ctrl) * 0.001f;
   if (dt <= 0.0f) return;
@@ -400,10 +411,13 @@ static void control(unsigned long now) {
   float half = 0.5f * TRACK * SKID * tgt_w;
   float tl = constrain(tgt_v - half, -MAX_V, MAX_V);
   float tr = constrain(tgt_v + half, -MAX_V, MAX_V);
-  int pl = side_pi(tl, meas_vl, int_l, dt);
-  int pr = side_pi(tr, meas_vr, int_r, dt);
-  if (abs(pl) >= 120 && !moved_l) { if (!stall_l_t) stall_l_t = now; } else stall_l_t = 0;
-  if (abs(pr) >= 120 && !moved_r) { if (!stall_r_t) stall_r_t = now; } else stall_r_t = 0;
+  int pl_tgt = side_pi(tl, meas_vl, int_l, dt);
+  int pr_tgt = side_pi(tr, meas_vr, int_r, dt);
+  // Slow-start skid-steer ramp: starts very gently, then increases speed
+  int pl = ramp_pwm(pwm_l, pl_tgt);
+  int pr = ramp_pwm(pwm_r, pr_tgt);
+  if (abs(pl) >= 115 && !moved_l) { if (!stall_l_t) stall_l_t = now; } else stall_l_t = 0;
+  if (abs(pr) >= 115 && !moved_r) { if (!stall_r_t) stall_r_t = now; } else stall_r_t = 0;
   if ((stall_l_t && now - stall_l_t > STALL_MS) || (stall_r_t && now - stall_r_t > STALL_MS)) {
     fault = 1; halt(); Serial.println("ERR,STALL_wheels_powered_but_encoders_not_moving"); return;
   }
