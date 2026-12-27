@@ -103,6 +103,8 @@ class MegaToF:
             return
         import serial
         self.ser = serial.Serial(port, 115200, timeout=0.05)
+        time.sleep(0.1)
+        self.ser.reset_input_buffer()
         threading.Thread(target=self._reader, daemon=True).start()
         t0 = time.monotonic()
         while not self.ready and time.monotonic() - t0 < 8.0:
@@ -156,9 +158,9 @@ class MegaToF:
                             except ValueError:
                                 self.tof[k] = float("nan")
                         self.tof_t = time.monotonic()
-                elif line.startswith("READY"):
-                    self.ready = line
-                    print(f"[MEGA] {line}", flush=True)
+                elif "READY," in line:
+                    self.ready = line[line.index("READY,"):]
+                    print(f"[MEGA] {self.ready}", flush=True)
                 elif line:
                     print(f"[MEGA] {line}", flush=True)
 
